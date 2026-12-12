@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { onAuthStateChanged, signOut } from "firebase/auth";
-import { collection, onSnapshot, query, orderBy } from "firebase/firestore";
+import { collection, doc, getDoc, onSnapshot, query, orderBy, setDoc } from "firebase/firestore";
+import { ThemeProvider, applyTheme, readStoredTheme } from "./theme";
 import { auth, db } from "./firebase";
 import Login from "./Login";
 import BookkeepingApp, { HakiLogo } from "./BookkeepingApp";
@@ -19,6 +20,31 @@ export default function App() {
     try { return localStorage.getItem(LAST_CLIENT_KEY) || null; } catch { return null; }
   });
   const [showAddClient, setShowAddClient] = useState(false);
+
+  // Theme: applied before first paint from localStorage (index.html), then synced with the
+  // signed-in user's preference at /users/{uid}.preferences.theme so it follows them across devices.
+  const [theme, setThemeState] = useState(readStoredTheme);
+  useEffect(() => { applyTheme(theme); }, [theme]);
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    getDoc(doc(db, "users", user.uid))
+      .then((snap) => {
+        const t = snap.exists() && snap.data()?.preferences?.theme;
+        if (!cancelled && (t === "light" || t === "dark")) setThemeState(t);
+      })
+      .catch((e) => console.warn("Couldn't load theme preference:", e));
+    return () => { cancelled = true; };
+  }, [user]);
+  const setTheme = useCallback((t) => {
+    const next = t === "dark" ? "dark" : "light";
+    setThemeState(next);
+    if (user) {
+      setDoc(doc(db, "users", user.uid), { preferences: { theme: next } }, { merge: true })
+        .catch((e) => console.warn("Couldn't save theme preference:", e));
+    }
+  }, [user]);
+  const themeValue = useMemo(() => ({ theme, setTheme }), [theme, setTheme]);
 
   // Auth gate — onAuthStateChanged flips the app between login and dashboard.
   useEffect(() => {
@@ -94,7 +120,7 @@ export default function App() {
   }
 
   return (
-    <>
+    <ThemeProvider value={themeValue}>
       <BookkeepingApp
         clientId={clientId}
         onSignOut={() => signOut(auth)}
@@ -113,7 +139,7 @@ export default function App() {
           onCreate={handleClientCreated}
         />
       )}
-    </>
+    </ThemeProvider>
   );
 }
 

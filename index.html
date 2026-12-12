@@ -3,8 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <title>Haki — Books of Accounts</title>
+    <script>
+      // Apply the saved theme before the first paint so Dark doesn't flash white on load.
+      (function () {
+        var t = "light";
+        try { if (localStorage.getItem("haki-theme") === "dark") t = "dark"; } catch (e) {}
+        document.documentElement.setAttribute("data-theme", t);
+        document.documentElement.style.background = t === "dark" ? "#0F1620" : "#F4F6F9";
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

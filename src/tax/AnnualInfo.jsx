@@ -229,7 +229,7 @@ function AlphaTable({ rows, mwe, search }) {
               </tr>
               {open === r.id && (
                 <tr><td></td><td colSpan={13} className="wrap">
-                  <div className="tx-bg-grid" style={{ background: "#F8FBFF" }}>
+                  <div className="tx-bg-grid" style={{ background: "var(--table-total-bg)" }}>
                     {[["2316 Gross compensation (present)", r.gross], ["Basic / SMW (MWE)", r.mweBasic], ["Holiday, OT, night diff., hazard (MWE)", r.mweOtherPay], ["13th month & other benefits, exempt (up to ₱90,000)", r.benefitsExempt],
                       ["13th month & other benefits over ₱90,000 (taxable)", r.benefitsTaxable], ["De minimis", r.deMinimis], ["SSS / PHIC / HDMF & union dues", r.contributions], ["Salaries ≤ ₱250,000 & other non-taxable", r.otherNonTax],
                       ["Previous employer", `${r.prevEmployerName || "—"} ${r.prevEmployerTin ? "· TIN " + r.prevEmployerTin : ""}`], ["Previous employer gross / taxable", `${fmtPlain(r.prev.gross)} / ${fmtPlain(r.prev.taxable)}`],
