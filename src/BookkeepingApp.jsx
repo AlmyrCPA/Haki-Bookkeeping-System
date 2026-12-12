@@ -285,6 +285,7 @@ const NAV = [
   ]},
   { group: "Journals", items: [
     { key: "sales", label: "Sales Journal", icon: Receipt },
+    { key: "creditmemos", label: "Credit Memos (register)", icon: Undo2 },
     { key: "purchases", label: "Purchase Journal", icon: Wallet },
     { key: "disbursements", label: "Cash Disbursements", icon: ArrowUpFromLine },
     { key: "receipts", label: "Cash Receipts", icon: ArrowDownToLine },
@@ -345,6 +346,7 @@ export function makeInitialData() {
     receipts: [],
     generalJournal: [],
     pettyCash: [], // unsupported cash purchases held as Drafts until posted to Cash Disbursements
+    creditMemos: [], // Credit Memos register — Draft until posted as a General Journal entry
     vatSchedule: {}, // { [year]: { openingCarryOver, paid: [q1, q2, q3, q4] } } — the VAT Schedule's typed inputs
     ewtSchedule: {}, // { [year]: { [monthIdx]: { paid, dateFiled, datePaid, bank, refNo } } } — the EWT Schedule's typed inputs
     dismissedNotices: {}, // { [noticeKey]: true } — one-time notices the user has dismissed
@@ -812,7 +814,27 @@ const IMPORTATION_COLS = [
   { header: "Other BOC Charges", field: "otherCharges", type: "number" },
   { header: "VAT on Importation (blank = 12% of landed cost)", field: "vatOverride", type: "number" },
 ];
+const CREDITMEMO_COLS = [
+  { header: "CM No.", field: "cmNo" },
+  { header: "CM Date (MM/DD/YYYY)", field: "date" },
+  { header: "Customer Name", field: "customer" },
+  { header: "Original Invoice No.", field: "origInvoiceNo" },
+  { header: "Invoice not in Haki (Y/N)", field: "external" },
+  { header: "Invoice Date (if not in Haki)", field: "origInvoiceDate" },
+  { header: "Original Amount (if not in Haki)", field: "origAmount", type: "number" },
+  { header: "Type", field: "type" },
+  { header: "Reason", field: "reason" },
+  { header: "Settlement", field: "settlement" },
+  { header: "Line Description", field: "desc" },
+  { header: "Qty", field: "qty" },
+  { header: "Amount (net of VAT)", field: "amount", type: "number" },
+  { header: "VAT Type (Taxable / Zero-Rated / Exempt)", field: "vatClass" },
+  { header: "Output VAT (blank = computed)", field: "vatOverride", type: "number" },
+  { header: "Status", field: "status" },
+  { header: "JV No.", field: "jvNo" },
+];
 const JOURNAL_SHEETS = {
+  creditmemos: { title: "Credit Memos", cols: CREDITMEMO_COLS, dataKey: "creditMemos" },
   importation: { title: "Importation Ledger", cols: IMPORTATION_COLS, dataKey: "importation" },
   sales: { title: "Sales Journal", cols: SALES_COLS, dataKey: "sales" },
   purchases: { title: "Purchase Journal", cols: PURCHASE_COLS, dataKey: "purchases" },
@@ -856,6 +878,8 @@ function buildEntryAOA(journalKey, data) {
         rows.push([jv.jvNo || "", jv.date || "", jv.particulars || "", coaCodeLabel(data.coa, l.account), l.debit || "", l.credit || ""]);
       });
     });
+  } else if (journalKey === "creditmemos") {
+    creditMemoExportRows(data, data.creditMemos || []).forEach((r) => rows.push(meta.cols.map((c) => r[c.field] ?? "")));
   } else {
     (data[meta.dataKey] || []).forEach((r) => {
       rows.push(meta.cols.map((c) => TEMPLATE_ACCOUNT_FIELDS.has(c.field) ? coaCodeLabel(data.coa, r[c.field]) : (r[c.field] ?? "")));
@@ -892,6 +916,9 @@ const TEMPLATE_FIXED_LISTS = {
   "Asset Status": ASSET_STATUSES,
   "EWT Group": EWT_GROUPS,
   "Import Payment Method": ["BOC paid directly", "Paid through broker"],
+  "CM Type": ["Sales return", "Sales allowance"],
+  "CM Settlement": ["Apply to open AR", "Refund to customer", "Credit for future invoices"],
+  "CM VAT Type": ["Taxable", "Zero-Rated", "Exempt"],
   "Import VAT Status": ["VAT-registered – VAT creditable", "VAT not creditable"],
 };
 
@@ -901,6 +928,7 @@ const JOURNAL_TEMPLATE_DROPDOWNS = {
   purchases: { supplier: { sheet: "Suppliers Master", col: "B" }, itemCode: { sheet: "Item Record", col: "A" }, vatType: { sheet: "VAT Type", col: "A" }, atc: { sheet: "ATC Reference", col: "A" }, terms: { list: "Terms" }, coaCode: { sheet: "Chart of Accounts", col: "D" }, bankAccount: { list: "Bank Account" } },
   disbursements: { vendor: { sheet: "Suppliers Master", col: "B" }, atc: { sheet: "ATC Reference", col: "A" }, bankAccount: { list: "Bank Account" }, coaCode: { sheet: "Chart of Accounts", col: "D" } },
   receipts: { atc: { sheet: "ATC Reference", col: "A" }, bankAccount: { list: "Bank Account" }, coaCode: { sheet: "Chart of Accounts", col: "D" } },
+  creditmemos: { customer: { sheet: "Customers Master", col: "B" }, external: { list: "Yes / No" }, type: { list: "CM Type" }, settlement: { list: "CM Settlement" }, vatClass: { list: "CM VAT Type" } },
   importation: { paymentMethod: { list: "Import Payment Method" }, vatStatus: { list: "Import VAT Status" }, broker: { sheet: "Suppliers Master", col: "B" }, payFromCode: { sheet: "Chart of Accounts", col: "A" } },
   generaljournal: { account: { sheet: "Chart of Accounts", col: "D" } },
   pettycash: { bankAccount: { list: "Bank Account" }, coaCode: { sheet: "Chart of Accounts", col: "D" } },
@@ -1011,6 +1039,8 @@ function templateInstructionLines(journalKey) {
   else if (journalKey === "purchases") lines.push('4. Pick the supplier and item from their dropdowns so details and account auto-fill on import.');
   else if (journalKey === "generaljournal") lines.push('4. Give every line of the same voucher the same "JV No." — matching JV numbers are grouped back into one voucher on import.', "5. Make sure each voucher's total Debit equals its total Credit.");
   else if (journalKey === "pettycash") lines.push("4. Every imported line arrives as a Draft. Review it, then Post it from the Petty Cash Journal page to send it to Cash Disbursements.");
+  else if (journalKey === "creditmemos") lines.push('4. One row per credit memo line. Rows with the same "CM No." become one credit memo.', '5. "Original Invoice No." must match a Sales Journal invoice, unless "Invoice not in Haki" is Y — then fill the invoice date and original amount.', "6. Imported credit memos arrive as Drafts. Post them from the Credit Memos page (Post selected).");
+  else if (journalKey === "importation") lines.push("4. Each imported row creates its linked Cash Disbursements entry (BOC paid directly) or Purchase Journal entry (Paid through broker) when you confirm the import.", "5. Leave the VAT column blank to use 12% of the landed cost.");
   lines.push(
     "",
     "VAT, EWT/CWT, and Net/Total amounts are calculated automatically by the app — leave those out.",
@@ -1060,6 +1090,32 @@ async function importJournalExcel(journalKey, file, data) {
   const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, dateNF: "mm/dd/yyyy", defval: "" });
   const rows = aoa.slice(1).filter((r) => r.some((cell) => String(cell ?? "").trim() !== ""));
 
+  if (journalKey === "creditmemos") {
+    // One row per line; rows with the same CM No. become one Draft credit memo.
+    const objs = rows.map((r) => { const o = {}; meta.cols.forEach((c, i) => { o[c.field] = c.type === "number" ? (String(r[i] ?? "").trim() === "" ? "" : round2(num(r[i]))) : String(r[i] ?? "").trim(); }); return o; });
+    const byNo = new Map();
+    const used = new Set((data.creditMemos || []).map((x) => String(x.cmNo).trim().toLowerCase()));
+    const preview = [];
+    objs.forEach((o) => {
+      if (!o.cmNo || used.has(o.cmNo.toLowerCase())) return;
+      let cm = byNo.get(o.cmNo);
+      if (!cm) {
+        const ext = /^y/i.test(o.external || "");
+        const cust = data.customers.find((c) => (c.name || "").toLowerCase() === (o.customer || "").toLowerCase());
+        const inv = ext ? null : (data.sales || []).find((s) => (s.siNo || "").trim().toLowerCase() === (o.origInvoiceNo || "").toLowerCase() && (!o.customer || (s.customer || "").toLowerCase() === o.customer.toLowerCase()));
+        if (!ext && !inv) return; // must reference an existing invoice or be marked "Invoice not in Haki"
+        cm = { id: uid(), cmNo: o.cmNo, date: toMDY(o.date), customer: o.customer || (inv && inv.customer) || "", tin: (cust && cust.tin) || (inv && inv.tin) || "", address: (cust && cust.address) || (inv && inv.address) || "",
+          invoiceMode: ext ? "external" : "haki", origInvoiceId: inv ? inv.id : "", origInvoiceNo: o.origInvoiceNo, origInvoiceDate: inv ? inv.date : toMDY(o.origInvoiceDate), origAmount: inv ? num(inv.total) : num(o.origAmount),
+          type: /allow/i.test(o.type) ? "Sales allowance" : "Sales return", reason: o.reason || "", settlement: CM_SETTLEMENTS.find((s) => s.toLowerCase() === (o.settlement || "").toLowerCase()) || (inv && inv.terms === "Credit" ? CM_SETTLE_AR : CM_SETTLE_REFUND),
+          lines: [], goods: { enabled: false, cost: 0 }, status: "Draft" };
+        byNo.set(o.cmNo, cm);
+      }
+      const cls = CM_CLASSES.find((k) => k.toLowerCase() === (o.vatClass || "").toLowerCase()) || "Taxable";
+      cm.lines.push({ id: uid(), desc: o.desc, qty: o.qty, amount: num(o.amount), vatClass: cls, vatOverride: o.vatOverride === "" ? "" : o.vatOverride, account: "" });
+      preview.push({ ...o, status: "Draft", jvNo: "" });
+    });
+    return { newRows: [...byNo.values()].map((cm) => computeCreditMemo(cm, data)), preview };
+  }
   if (journalKey === "generaljournal") {
     const groups = {};
     const order = [];
@@ -1293,7 +1349,22 @@ function previewColumns(journalKey) {
 
 // Flattens a parsed import result into the rows the preview table renders. For the general
 // journal that means one row per voucher line; every other journal is already one row per entry.
+function creditMemoExportRows(data, cms) {
+  const out = [];
+  cms.forEach((cm0) => {
+    const cm = computeCreditMemo(cm0, data);
+    const jv = cmPostedJv(data, cm0);
+    cm.lines.forEach((l) => out.push({
+      cmNo: cm.cmNo, date: cm.date, customer: cm.customer, origInvoiceNo: cm.origInvoiceNo, external: cm.invoiceMode === "external" ? "Y" : "N",
+      origInvoiceDate: cm.invoiceMode === "external" ? cm.origInvoiceDate : "", origAmount: cm.invoiceMode === "external" ? cm.origAmount : "",
+      type: cm.type, reason: cm.reason, settlement: cm.settlement, desc: l.desc, qty: l.qty, amount: l.net, vatClass: l.vatClass, vatOverride: l.vat,
+      status: jv ? "Posted" : "Draft", jvNo: jv ? jv.jvNo : "",
+    }));
+  });
+  return out;
+}
 function previewRows(journalKey, result) {
+  if (journalKey === "creditmemos") return result.preview || [];
   if (journalKey === "generaljournal") {
     const out = [];
     (result.newVouchers || []).forEach((v) => {
@@ -1398,6 +1469,17 @@ function buildExportTable(journalKey, rows, coaByCode) {
     const t = rows.reduce((a, r) => ({ amount: a.amount + num(r.amount), ewt: a.ewt + num(r.ewt), net: a.net + num(r.net) }), { amount: 0, ewt: 0, net: 0 });
     const totalsRow = ["", "", "", "", "", "", "TOTALS", fmtPlain(t.amount), fmtPlain(t.ewt), fmtPlain(t.net), "", ""];
     return { headers, body, totalsRow, numericCols: [7,8,9] };
+  }
+  if (journalKey === "creditmemos") {
+    // rows are the page's computed credit memos (lines with net / VAT, status and posted JV).
+    const headers = ["CM No.","CM Date","Customer","Original Invoice","Type","Settlement","Reason","Description","VAT Type","Amount (net)","Output VAT","Status","JV No."];
+    const body = [];
+    let net = 0, vat = 0;
+    rows.forEach((cm) => (cm.lines || []).forEach((l) => {
+      net += num(l.net); vat += num(l.vat);
+      body.push([cm.cmNo, cm.date, cm.customer, cm.origInvoiceNo || "", cm.type, cm.settlement, cm.reason, l.desc || "", l.vatClass, fmtPlain(l.net), fmtPlain(l.vat), cm.status || "Draft", cm.jv ? cm.jv.jvNo : ""]);
+    }));
+    return { headers, body, totalsRow: ["", "", "", "", "", "", "", "", "TOTALS", fmtPlain(round2(net)), fmtPlain(round2(vat)), "", ""], numericCols: [9, 10] };
   }
   if (journalKey === "importation") {
     const headers = ["BOC Payment Date","Import Entry No.","Foreign Supplier","Country","Description","BOC OR/eSOA","Payment Method","Pay From / Broker","VAT Status","Dutiable Value","Customs Duty","Excise Tax","Other Charges","Landed Cost","VAT","Total Paid to BOC","Linked Entry"];
@@ -2599,10 +2681,11 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "atc" && <AtcReferencePage data={data} setData={guardedSetData} />}
           {page === "vattypes" && <VatTypesPage data={data} setData={guardedSetData} />}
           {page === "sales" && <SalesPage data={data} setData={guardedSetData} />}
+          {page === "creditmemos" && <CreditMemosPage data={data} setData={guardedSetData} onNavigate={setPage} />}
           {page === "purchases" && <PurchasesPage data={data} setData={guardedSetData} onNavigate={setPage} />}
           {page === "disbursements" && <DisbursementsPage data={data} setData={guardedSetData} onNavigate={setPage} />}
           {page === "receipts" && <ReceiptsPage data={data} setData={guardedSetData} />}
-          {page === "generaljournal" && <GeneralJournalPage data={data} setData={guardedSetData} />}
+          {page === "generaljournal" && <GeneralJournalPage data={data} setData={guardedSetData} onNavigate={setPage} />}
           {page === "pettycash" && <PettyCashPage data={data} setData={guardedSetData} />}
           {page === "fixedassets" && <FixedAssetLedgerPage data={data} setData={guardedSetData} />}
           {page === "generalledger" && <GeneralLedgerDetailPage data={data} postings={postings} coaMap={coaMap} />}
@@ -3059,6 +3142,7 @@ function CompanyPage({ data, setData, saveState }) {
       </div>
       <ImportationSettingsCard data={data} setData={setData} />
       <TaxAccountsCard data={data} setData={setData} />
+      <DefaultAccountsCard data={data} setData={setData} />
     </div>
   );
 }
@@ -5063,7 +5147,7 @@ function ReceiptsPage({ data, setData }) {
 
 /* ============================== GENERAL JOURNAL ============================== */
 
-function GeneralJournalPage({ data, setData }) {
+function GeneralJournalPage({ data, setData, onNavigate }) {
   const acctOptions = data.coa.map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
   const importHook = useJournalImport("generaljournal", data, ({ newVouchers }) => setData((d) => ({ ...d, generalJournal: [...d.generalJournal, ...newVouchers] })));
@@ -5086,7 +5170,7 @@ function GeneralJournalPage({ data, setData }) {
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const onDeleteSelected = () => setConfirmDeleteOpen(true);
   const confirmDeleteSelected = () => {
-    setData((d) => ({ ...d, generalJournal: d.generalJournal.filter((jv) => !sel.selected.has(jv.id)) }));
+    setData((d) => ({ ...d, generalJournal: d.generalJournal.filter((jv) => !sel.selected.has(jv.id) || jv.creditMemoId) }));
     sel.clear();
     setConfirmDeleteOpen(false);
   };
@@ -5170,24 +5254,28 @@ function GeneralJournalPage({ data, setData }) {
                 <div className="jv-head">
                   <RowCheckbox id={jv.id} selected={sel.selected} toggle={sel.toggle} />
                   <Field value={jv.jvNo} onChange={(v) => updateJv(jv.id, { jvNo: v })} placeholder="JV-001" />
-                  <Field type="date" value={jv.date} onChange={(v) => updateJv(jv.id, { date: v })} />
+                  <Field type="date" value={jv.date} onChange={(v) => updateJv(jv.id, { date: v })} disabled={!!jv.creditMemoId} />
                   <Field value={jv.particulars} onChange={(v) => updateJv(jv.id, { particulars: v })} placeholder="Particulars / description of entry" />
                   <span className={"jv-status" + (balanced ? " ok" : "")}>{debitSum === 0 && creditSum === 0 ? "Empty" : balanced ? "Balanced" : "Out of balance"}</span>
-                  <EditBtn onClick={() => setEditJv(jv)} title="Edit in form" />
-                  <button className="del-btn" onClick={() => deleteJv(jv.id)}><Trash2 size={14} /></button>
+                  <EditBtn onClick={() => setEditJv(jv)} title={jv.creditMemoId ? "From a credit memo — unpost it there to change amounts" : "Edit in form"} disabled={!!jv.creditMemoId} />
+                  {jv.creditMemoId ? <DelBtnLocked title="Unpost the credit memo instead" /> : <button className="del-btn" onClick={() => deleteJv(jv.id)}><Trash2 size={14} /></button>}
                 </div>
+                {jv.creditMemoId ? (
+                  <div className="table-toolbar"><button className="td-tag system imp-badge" onClick={() => onNavigate && onNavigate("creditmemos")}>From Credit Memo {jv.creditMemoNo} — Open credit memo</button></div>
+                ) : (
                 <div className="table-toolbar">
                   <AddRowBtn onClick={() => addLine(jv.id)}>Add line</AddRowBtn>
                 </div>
+                )}
                 <table className="ledger-table">
                   <thead><tr><th style={{minWidth:220}}>Account</th><th className="num-head" style={{minWidth:120}}>Debit</th><th className="num-head" style={{minWidth:120}}>Credit</th><th style={{width:36}}></th></tr></thead>
                   <tbody>
                     {jv.lines.map((l) => (
                       <tr key={l.id}>
-                        <td><Field type="combo" options={acctOptions} value={l.account} onChange={(v) => updateLine(jv.id, l.id, { account: v })} /></td>
-                        <td><Field type="number" align="right" value={l.debit} onChange={(v) => updateLine(jv.id, l.id, { debit: v, credit: v ? 0 : l.credit })} /></td>
-                        <td><Field type="number" align="right" value={l.credit} onChange={(v) => updateLine(jv.id, l.id, { credit: v, debit: v ? 0 : l.debit })} /></td>
-                        <td className="text-center"><DelBtn onClick={() => deleteLine(jv.id, l.id)} /></td>
+                        <td><Field type="combo" options={acctOptions} value={l.account} onChange={(v) => updateLine(jv.id, l.id, { account: v })} disabled={!!jv.creditMemoId} /></td>
+                        <td><Field type="number" align="right" value={l.debit} onChange={(v) => updateLine(jv.id, l.id, { debit: v, credit: v ? 0 : l.credit })} disabled={!!jv.creditMemoId} /></td>
+                        <td><Field type="number" align="right" value={l.credit} onChange={(v) => updateLine(jv.id, l.id, { credit: v, debit: v ? 0 : l.debit })} disabled={!!jv.creditMemoId} /></td>
+                        <td className="text-center">{jv.creditMemoId ? null : <DelBtn onClick={() => deleteLine(jv.id, l.id)} />}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -5423,6 +5511,17 @@ function aggregateVatByYear(data) {
     const m = bucket(r.date); if (!m) return;
     m[key + "Base"] += num(r.vatable) + num(r.nonvat); m[key + "Vat"] += num(r.inputVat);
   });
+  // Posted credit memos (their GJ entries) reduce sales and output VAT in the month of the CM date.
+  postedCreditMemoEntries(data).forEach((jv) => {
+    const m = bucket(jv.date); if (!m) return;
+    jv.cmLines.forEach((l) => {
+      const net = num(l.net), vat = num(l.vat);
+      const k = l.vatClass === "Exempt" ? "exempt" : l.vatClass === "Zero-Rated" ? "zeroRated" : "vatable";
+      m[k] -= net; m.outputVat -= vat;
+      m.cm = m.cm || { vatable: 0, exempt: 0, zeroRated: 0, outputVat: 0, count: 0 };
+      m.cm[k] -= net; m.cm.outputVat -= vat; m.cm.count += 1;
+    });
+  });
   (data.importation || []).forEach((r) => {
     if (r.vatStatus === "VAT not creditable") return; // not creditable: the VAT is part of cost, not input VAT
     const m = bucket(r.date); if (!m) return;
@@ -5491,7 +5590,15 @@ function fmtAcct(v) {
 function vatScheduleRows(s) {
   const rows = [{ kind: "opening", label: "Opening carry-over" }];
   for (let q = 0; q < 4; q++) {
-    for (let k = 0; k < 3; k++) rows.push({ kind: "month", label: MONTHS[q * 3 + k], v: s.months[q * 3 + k] });
+    for (let k = 0; k < 3; k++) {
+      const mv = s.months[q * 3 + k];
+      rows.push({ kind: "month", label: MONTHS[q * 3 + k], v: mv });
+      if (mv.cm && mv.cm.count) {
+        const c = mv.cm;
+        rows.push({ kind: "cm", label: `${MONTHS[q * 3 + k]} cm`, m: q * 3 + k,
+          v: { vatable: c.vatable, outputVat: c.outputVat, exempt: c.exempt, zeroRated: c.zeroRated, totalSales: c.vatable + c.exempt + c.zeroRated, totalOutputVat: c.outputVat } });
+      }
+    }
     rows.push({ kind: "quarter", q, label: VS_QUARTER_LABELS[q], v: s.quarters[q] });
   }
   rows.push({ kind: "total", label: "TOTAL", v: s.total });
@@ -5658,6 +5765,10 @@ function VatSchedulePage({ data, setData, postings, onNavigate }) {
   const exportHook = { exportPDF: reportExport.exportPDF, exportExcel: reportExport.exportExcel };
 
   const cell = (row, key) => {
+    if (row.kind === "cm") {
+      return ["vatable", "outputVat", "exempt", "zeroRated", "totalSales", "totalOutputVat"].includes(key)
+        ? <td key={key} className="num">{fmtAcct(row.v[key])}</td> : <td key={key}></td>;
+    }
     if (row.kind === "opening") {
       if (key !== "S") return <td key={key}></td>;
       return (
@@ -5709,8 +5820,10 @@ function VatSchedulePage({ data, setData, postings, onNavigate }) {
             </thead>
             <tbody>
               {rows.map((row) => (
-                <tr key={row.label} className={row.kind === "quarter" ? "vs-quarter" : row.kind === "total" ? "vs-total" : row.kind === "opening" ? "vs-opening" : ""}>
-                  <td className="vs-sticky">{row.label}{row.kind === "opening" ? ` (${year - 1})` : ""}</td>
+                <tr key={row.label} className={row.kind === "quarter" ? "vs-quarter" : row.kind === "total" ? "vs-total" : row.kind === "opening" ? "vs-opening" : row.kind === "cm" ? "vs-cm" : ""}>
+                  <td className="vs-sticky">{row.kind === "cm"
+                    ? <button className="vs-link vs-cm-link" onClick={() => onNavigate && onNavigate("creditmemos")} title="Open the Credit Memos register">Less: Sales returns / allowances (credit memos)</button>
+                    : <>{row.label}{row.kind === "opening" ? ` (${year - 1})` : ""}</>}</td>
                   {VS_COLS.map(([, key]) => cell(row, key))}
                 </tr>
               ))}
@@ -6182,7 +6295,7 @@ function VatTieOut({ data, setData, postings, sched, year, onNavigate }) {
             </div>
           </div>
           {draftCMs.length > 0 && (
-            <div className="vt-info"><Info size={13} /> Draft credit memos not yet posted: {draftCMs.length}, {fmtPlain(draftCMs.reduce((a, cm) => a + num(cm.totalVat), 0))} VAT.
+            <div className="vt-info"><Info size={13} /> Draft credit memos not yet posted: {draftCMs.length}, {fmtPlain(draftCMs.reduce((a, cm) => a + computeCreditMemo(cm, data).totalVat, 0))} VAT.
               {onNavigate && <button className="vs-link" onClick={() => onNavigate("creditmemos")}>Post them</button>}</div>
           )}
           {sel.size > 0 && (
@@ -7184,6 +7297,477 @@ function TaxAccountsCard({ data, setData }) {
   );
 }
 
+/* ============================== CREDIT MEMOS (register; posts through the General Journal) ============================== */
+// A working register, not a book of accounts. A credit memo reaches the books only when posted, which
+// creates one General Journal entry dated on the CM date and tagged with creditMemoId. The VAT Schedule,
+// SLS and AR aging read the posted GJ entries (or the posted CM), never drafts.
+
+const CM_TYPES = ["Sales return", "Sales allowance"];
+const CM_SETTLE_AR = "Apply to open AR", CM_SETTLE_REFUND = "Refund to customer", CM_SETTLE_CREDIT = "Credit for future invoices";
+const CM_SETTLEMENTS = [CM_SETTLE_AR, CM_SETTLE_REFUND, CM_SETTLE_CREDIT];
+const CM_CLASSES = ["Taxable", "Zero-Rated", "Exempt"];
+
+const CM_ACCOUNT_DEFS = [
+  ["salesReturns", "Sales Returns and Allowances", /sales returns?/i, ["4003", "Sales Returns and Allowances", "Revenue", "Revenue", "Revenue", "Contra-revenue"]],
+  ["salesAllowances", "Sales Allowances", /sales (returns? and )?allowances?/i, null],
+  ["refundPayable", "Refund Payable – Customers", /refund payable/i, ["2110", "Refund Payable – Customers", "Liability", "Current Liabilities", "Current Liabilities", ""]],
+  ["customerCredits", "Customer Deposits / Credits", /customer (deposits?|credits?)/i, ["2120", "Customer Deposits / Credits", "Liability", "Current Liabilities", "Current Liabilities", ""]],
+  ["lossOnReturns", "Loss on Returns", /loss on (sales )?returns?/i, ["6180", "Loss on Sales Returns", "Expense", "Operating expense", "Operating expense", ""]],
+  ["inventory", "Inventory", /^inventor/i, null],
+  ["costOfSales", "Cost of Sales", /^cost of (goods )?sales|^purchases$/i, null],
+];
+function cmAccounts(data) {
+  const s = data.cmAccounts || {};
+  const find = (re) => { const a = (data.coa || []).find((x) => re.test(x.name || "")); return a ? a.code : ""; };
+  const out = {};
+  CM_ACCOUNT_DEFS.forEach(([k, , re]) => { out[k] = s[k] || find(re); });
+  if (!out.salesAllowances) out.salesAllowances = out.salesReturns;
+  if (!out.inventory) out.inventory = "1300";
+  if (!out.costOfSales) out.costOfSales = "5001";
+  out.ar = "1200"; out.outputVat = "2200";
+  return out;
+}
+const cmSettleAccount = (acc, settlement) => (settlement === CM_SETTLE_REFUND ? acc.refundPayable : settlement === CM_SETTLE_CREDIT ? acc.customerCredits : acc.ar);
+
+// Classes the original invoice carries (its "VAT Type"): a CM line can only credit those.
+function invoiceClasses(inv) {
+  if (!inv) return [];
+  const c = [];
+  if (num(inv.vatable)) c.push("Taxable");
+  if (num(inv.zeroRated)) c.push("Zero-Rated");
+  if (num(inv.exempt)) c.push("Exempt");
+  return c.length ? c : ["Taxable"];
+}
+function computeCmLine(l, isVat) {
+  const net = round2(num(l.amount));
+  const computedVat = l.vatClass === "Taxable" && isVat ? round2(net * 0.12) : 0;
+  const has = l.vatOverride !== undefined && l.vatOverride !== null && l.vatOverride !== "";
+  const vat = has ? round2(num(l.vatOverride)) : computedVat;
+  return { ...l, net, computedVat, vat };
+}
+function computeCreditMemo(cm, data) {
+  const isVat = isVatCompany(data);
+  const lines = (cm.lines || []).map((l) => computeCmLine(l, isVat));
+  const totalNet = round2(lines.reduce((a, l) => a + l.net, 0));
+  const totalVat = round2(lines.reduce((a, l) => a + l.vat, 0));
+  return { ...cm, lines, totalNet, totalVat, total: round2(totalNet + totalVat) };
+}
+function cmPostedJv(data, cm) {
+  return cm.jvId ? (data.generalJournal || []).find((jv) => jv.id === cm.jvId) || null : null;
+}
+const cmStatus = (data, cm) => (cmPostedJv(data, cm) ? "Posted" : "Draft");
+function cmOriginalInvoice(data, cm) {
+  return cm.invoiceMode === "external" ? null : (data.sales || []).find((s) => s.id === cm.origInvoiceId) || null;
+}
+// Already credited on an invoice by other CMs (draft or posted), in gross (net + VAT).
+function creditedOnInvoice(data, invoiceId, exceptId) {
+  return round2((data.creditMemos || []).filter((x) => x.id !== exceptId && x.origInvoiceId === invoiceId && x.invoiceMode !== "external")
+    .reduce((a, x) => a + computeCreditMemo(x, data).total, 0));
+}
+function suggestNextCmNo(data, dateStr) {
+  const d = parseAppDate(dateStr);
+  const y = d ? d.getFullYear() : new Date().getFullYear();
+  const prefix = `CM-${y}-`;
+  const seqs = (data.creditMemos || []).map((x) => String(x.cmNo || "")).filter((n) => n.startsWith(prefix)).map((n) => parseInt(n.slice(prefix.length), 10)).filter((n) => !isNaN(n));
+  return `${prefix}${String((seqs.length ? Math.max(...seqs) : 0) + 1).padStart(3, "0")}`;
+}
+
+// The General Journal entry a credit memo posts as.
+function buildCreditMemoJv(data, cmIn, jvNo) {
+  const cm = computeCreditMemo(cmIn, data);
+  const acc = cmAccounts(data);
+  const revAcct = cm.type === "Sales allowance" ? acc.salesAllowances : acc.salesReturns;
+  const lines = [];
+  cm.lines.forEach((l) => { if (l.net) lines.push({ id: uid(), account: l.account || revAcct, debit: l.net, credit: 0, vatClass: l.vatClass }); });
+  if (cm.totalVat) lines.push({ id: uid(), account: acc.outputVat, debit: cm.totalVat, credit: 0, vatClass: "Taxable" });
+  lines.push({ id: uid(), account: cmSettleAccount(acc, cm.settlement), debit: 0, credit: cm.total });
+  const g = cm.goods || {};
+  if (cm.type === "Sales return" && g.enabled && num(g.cost)) {
+    lines.push({ id: uid(), account: g.notResaleable ? (g.lossAccount || acc.lossOnReturns) : (g.inventoryAccount || acc.inventory), debit: round2(num(g.cost)), credit: 0 });
+    lines.push({ id: uid(), account: g.cosAccount || acc.costOfSales, debit: 0, credit: round2(num(g.cost)) });
+  }
+  return {
+    id: uid(), jvNo: jvNo || suggestNextJvNo(data.generalJournal, cm.date), date: cm.date,
+    particulars: `Credit Memo ${cm.cmNo} – ${cm.customer} – re Invoice ${cm.origInvoiceNo || "—"} dated ${cm.origInvoiceDate || "—"} – ${cm.reason}`,
+    lines,
+    creditMemoId: cm.id, creditMemoNo: cm.cmNo, customer: cm.customer, customerTin: cm.tin,
+    origInvoiceNo: cm.origInvoiceNo, origInvoiceDate: cm.origInvoiceDate, settlement: cm.settlement,
+    cmLines: cm.lines.map((l) => ({ vatClass: l.vatClass, net: l.net, vat: l.vat })),
+  };
+}
+function postCreditMemos(d, ids) {
+  let next = d;
+  ids.forEach((id) => {
+    const cm = (next.creditMemos || []).find((x) => x.id === id);
+    if (!cm || cmPostedJv(next, cm)) return;
+    const jv = buildCreditMemoJv(next, cm);
+    next = { ...next, generalJournal: [...next.generalJournal, jv], creditMemos: next.creditMemos.map((x) => (x.id === id ? { ...x, jvId: jv.id, status: "Posted" } : x)) };
+  });
+  return next;
+}
+function unpostCreditMemo(d, id) {
+  const cm = (d.creditMemos || []).find((x) => x.id === id);
+  if (!cm) return d;
+  return { ...d, generalJournal: d.generalJournal.filter((jv) => jv.id !== cm.jvId), creditMemos: d.creditMemos.map((x) => (x.id === id ? { ...x, jvId: "", status: "Draft" } : x)) };
+}
+// Posted credit memos, read from their GJ entries (date, customer, per-class net/VAT).
+function postedCreditMemoEntries(data) {
+  return (data.generalJournal || []).filter((jv) => jv.creditMemoId && Array.isArray(jv.cmLines));
+}
+function cmCwtNote(data, inv) {
+  if (!inv) return null;
+  const rs = (data.receipts || []).filter((r) => r.appliedToSalesId === inv.id && num(r.cwt));
+  if (!rs.length) return null;
+  return { cwt: round2(rs.reduce((a, r) => a + num(r.cwt), 0)), atc: [...new Set(rs.map((r) => r.atc).filter(Boolean))].join(", ") };
+}
+
+async function printCreditMemoPdf(data, cmIn) {
+  const jsPDFCtor = await withTimeout(loadJsPDF(), 10000);
+  const cm = computeCreditMemo(cmIn, data);
+  const c = data.company || {};
+  const doc = new jsPDFCtor({ unit: "mm", format: "a4" });
+  const W = doc.internal.pageSize.getWidth();
+  let y = 16;
+  doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.text(c.registeredName || c.name || "", W / 2, y, { align: "center" }); y += 5;
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9);
+  doc.text(`TIN: ${c.tin || "—"}`, W / 2, y, { align: "center" }); y += 4.5;
+  doc.text([c.addr1 || c.address, c.addr2].filter(Boolean).join(", ") || "", W / 2, y, { align: "center", maxWidth: W - 40 }); y += 9;
+  doc.setFillColor(222, 222, 222); doc.rect(14, y - 5, W - 28, 8, "F");
+  doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.text("CREDIT MEMO", W / 2, y, { align: "center" }); y += 9;
+  doc.setFontSize(9);
+  const kv = (k, v, x, yy) => { doc.setFont("helvetica", "bold"); doc.text(k, x, yy); doc.setFont("helvetica", "normal"); doc.text(String(v || "—"), x + 32, yy, { maxWidth: 62 }); };
+  kv("CM No.", cm.cmNo, 14, y); kv("CM Date", cm.date, 110, y); y += 5.5;
+  kv("Customer", cm.customer, 14, y); kv("TIN", cm.tin, 110, y); y += 5.5;
+  kv("Address", cm.address, 14, y); kv("Type", cm.type, 110, y); y += 5.5;
+  kv("Original invoice", cm.origInvoiceNo, 14, y); kv("Invoice date", cm.origInvoiceDate, 110, y); y += 5.5;
+  kv("Reason", cm.reason, 14, y); y += 9;
+  doc.autoTable({
+    startY: y, margin: { left: 14, right: 14 }, theme: "grid",
+    head: [["Description", "Qty", "VAT class", "Amount (net of VAT)", "VAT"]],
+    body: cm.lines.map((l) => [l.desc || "", l.qty || "", l.vatClass, fmtPlain(l.net), fmtPlain(l.vat)]),
+    headStyles: { fillColor: [222, 222, 222], textColor: 0, fontStyle: "bold" },
+    styles: { fontSize: 8.5, cellPadding: 1.8, lineColor: [180, 180, 180] },
+    columnStyles: { 1: { halign: "right", cellWidth: 16 }, 3: { halign: "right", cellWidth: 36 }, 4: { halign: "right", cellWidth: 28 } },
+  });
+  y = doc.lastAutoTable.finalY + 6;
+  const by = (cls) => round2(cm.lines.filter((l) => l.vatClass === cls).reduce((a, l) => a + l.net, 0));
+  [["VATable sales", by("Taxable")], ["Zero-rated sales", by("Zero-Rated")], ["VAT-exempt sales", by("Exempt")], ["VAT", cm.totalVat], ["TOTAL", cm.total]].forEach(([k, v], i) => {
+    doc.setFont("helvetica", i === 4 ? "bold" : "normal");
+    if (i === 4) { doc.setFillColor(222, 222, 222); doc.rect(W - 84, y - 4, 70, 6, "F"); }
+    doc.text(k, W - 82, y); doc.text(fmtPlain(v), W - 16, y, { align: "right" }); y += 5.5;
+  });
+  y += 18;
+  doc.setFont("helvetica", "normal");
+  ["Prepared by", "Approved by", "Received by customer"].forEach((label, i) => {
+    const x = 14 + i * ((W - 28) / 3);
+    doc.line(x + 4, y, x + (W - 28) / 3 - 4, y);
+    doc.text(label, x + ((W - 28) / 3) / 2, y + 4.5, { align: "center" });
+  });
+  doc.save(safeFilename(`${c.name || "Client"} - Credit Memo ${cm.cmNo}`) + ".pdf");
+}
+
+const blankCmLine = (cls) => ({ id: uid(), desc: "", qty: "", amount: 0, vatClass: cls || "Taxable", vatOverride: "", account: "" });
+
+function CreditMemoModal({ data, initial, onCancel, onSubmit }) {
+  const editing = !!(initial && initial.id);
+  const [v, setV] = useState(() => initial ? { ...initial, lines: (initial.lines || []).map((l) => ({ ...l })) } : {
+    id: uid(), cmNo: suggestNextCmNo(data, todayMDY()), date: todayMDY(), customer: "", tin: "", address: "",
+    invoiceMode: "haki", origInvoiceId: "", origInvoiceNo: "", origInvoiceDate: "", origVatClass: "Taxable", origAmount: 0,
+    type: "Sales return", reason: "", settlement: CM_SETTLE_AR, lines: [blankCmLine()], goods: { enabled: false, cost: 0, notResaleable: false }, status: "Draft",
+  });
+  const [cmNoTouched, setCmNoTouched] = useState(editing);
+  const set = (k, val) => setV((p) => {
+    const n = { ...p, [k]: val };
+    if (k === "date" && !cmNoTouched) n.cmNo = suggestNextCmNo(data, val);
+    return n;
+  });
+  const acctOptions = data.coa.map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
+  const custOptions = data.customers.map((c) => c.name).filter(Boolean);
+  const inv = v.invoiceMode === "haki" ? (data.sales || []).find((s) => s.id === v.origInvoiceId) : null;
+  const custInvoices = (data.sales || []).filter((s) => (s.customer || "").trim().toLowerCase() === (v.customer || "").trim().toLowerCase())
+    .sort((a, b) => (parseAppDate(b.date) || 0) - (parseAppDate(a.date) || 0));
+  const invOptions = custInvoices.map((s) => {
+    const done = creditedOnInvoice(data, s.id, v.id);
+    return { value: s.id, label: `${s.siNo || "—"} · ${s.date} · ${fmtPlain(s.total)} · ${invoiceClasses(s).join("/")}${done ? ` · credited ${fmtPlain(done)}` : ""}` };
+  });
+  const classes = v.invoiceMode === "external" ? CM_CLASSES : invoiceClasses(inv);
+  const pickCustomer = (name) => {
+    const c = data.customers.find((x) => (x.name || "").toLowerCase() === (name || "").toLowerCase());
+    setV((p) => ({ ...p, customer: name, tin: c ? c.tin : p.tin, address: c ? c.address : p.address, origInvoiceId: "", origInvoiceNo: "", origInvoiceDate: "" }));
+  };
+  const pickInvoice = (id) => {
+    const s = (data.sales || []).find((x) => x.id === id);
+    if (!s) { set("origInvoiceId", ""); return; }
+    const cls = invoiceClasses(s);
+    const ar = s.terms === "Credit" ? getOutstandingBalance(s, agingPayments(AGING_SIDES.AR, data, v.id), "appliedToSalesId") : 0;
+    setV((p) => ({ ...p, origInvoiceId: id, origInvoiceNo: s.siNo || "", origInvoiceDate: s.date, origAmount: num(s.total), tin: p.tin || s.tin, address: p.address || s.address,
+      lines: p.lines.map((l) => (cls.includes(l.vatClass) ? l : { ...l, vatClass: cls[0], vatOverride: "" })),
+      settlement: ar > 0.01 ? CM_SETTLE_AR : (p.settlement === CM_SETTLE_AR ? CM_SETTLE_REFUND : p.settlement) }));
+  };
+  const updLine = (id, patch) => setV((p) => ({ ...p, lines: p.lines.map((l) => (l.id === id ? { ...l, ...patch } : l)) }));
+  const c = computeCreditMemo(v, data);
+  const invBalance = inv && inv.terms === "Credit" ? getOutstandingBalance(inv, agingPayments(AGING_SIDES.AR, data, v.id), "appliedToSalesId") : 0;
+  const arDisabled = v.invoiceMode === "haki" && (!inv || invBalance <= 0.01);
+  const remaining = v.invoiceMode === "haki" ? (inv ? round2(num(inv.total) - creditedOnInvoice(data, inv.id, v.id)) : 0) : round2(num(v.origAmount) - creditedOnInvoice(data, null, v.id));
+  const errors = [];
+  if (!String(v.cmNo || "").trim()) errors.push("CM No. is required.");
+  else if ((data.creditMemos || []).some((x) => x.id !== v.id && String(x.cmNo).trim().toLowerCase() === String(v.cmNo).trim().toLowerCase())) errors.push(`CM No. ${v.cmNo} is already used.`);
+  if (!parseAppDate(v.date)) errors.push("CM date is required.");
+  if (!v.customer) errors.push("Pick the customer.");
+  if (v.invoiceMode === "haki" && !inv) errors.push("Pick the original invoice, or choose “Invoice not in Haki”.");
+  if (v.invoiceMode === "external" && (!v.origInvoiceNo || !parseAppDate(v.origInvoiceDate) || !num(v.origAmount))) errors.push("Enter the invoice no., date and original amount.");
+  if (!String(v.reason || "").trim()) errors.push("The reason is required.");
+  const invDate = parseAppDate(inv ? inv.date : v.origInvoiceDate), cmDate = parseAppDate(v.date);
+  if (invDate && cmDate && cmDate < invDate) errors.push("The CM date can't be earlier than the original invoice date.");
+  if (inv && ewtTinKey(inv.tin) && ewtTinKey(v.tin) && ewtTinKey(inv.tin).slice(0, 9) !== ewtTinKey(v.tin).slice(0, 9)) errors.push("The customer's TIN differs from the original invoice — a credit memo must go to the same customer.");
+  if (c.total > remaining + 0.005) errors.push(`Exceeds remaining creditable amount of ${fmtPlain(remaining)}.`);
+  if (v.settlement === CM_SETTLE_AR && arDisabled) errors.push("Invoice fully paid — use Refund or Credit for future invoices.");
+  if (!c.total) errors.push("Enter at least one line amount.");
+  const cwt = cmCwtNote(data, inv);
+  const vatWarn = c.lines.filter((l) => Math.abs(l.vat - l.computedVat) > 1);
+  const submit = () => { if (!errors.length) onSubmit({ ...c, status: initial && initial.status === "Posted" ? "Posted" : "Draft" }); };
+  return (
+    <EntryModalShell title={editing ? `Edit credit memo ${initial.cmNo}` : "New credit memo"} submitLabel={editing ? "Save changes" : "Save as draft"} onCancel={onCancel} onSubmit={submit} lockDates={[]}>
+      <LabeledField label="CM No."><Field value={v.cmNo} onChange={(x) => { setCmNoTouched(true); set("cmNo", x); }} placeholder="CM-2026-001" /></LabeledField>
+      <LabeledField label="CM Date (posting & VAT period)"><Field type="date" value={v.date} onChange={(x) => set("date", x)} /></LabeledField>
+      <LabeledField label="Customer"><Field type="combo" options={custOptions} value={v.customer} onChange={pickCustomer} /></LabeledField>
+      <LabeledField label="TIN"><Field value={v.tin} onChange={(x) => set("tin", x)} /></LabeledField>
+      <LabeledField label="Address" wide><Field value={v.address} onChange={(x) => set("address", x)} /></LabeledField>
+      <LabeledField label="Original invoice" wide>
+        <div className="cm-inv-row">
+          <select className="io-select" value={v.invoiceMode} onChange={(e) => set("invoiceMode", e.target.value)}>
+            <option value="haki">From the Sales Journal</option><option value="external">Invoice not in Haki</option>
+          </select>
+          {v.invoiceMode === "haki"
+            ? <Field type="combo" options={invOptions} value={v.origInvoiceId} onChange={pickInvoice} placeholder={v.customer ? "Search invoice no." : "Pick the customer first"} />
+            : <span className="cm-ext"><Field value={v.origInvoiceNo} onChange={(x) => set("origInvoiceNo", x)} placeholder="Invoice No." /><Field type="date" value={v.origInvoiceDate} onChange={(x) => set("origInvoiceDate", x)} /><Field type="number" align="right" value={v.origAmount} onChange={(x) => set("origAmount", x)} placeholder="Original amount" /></span>}
+        </div>
+      </LabeledField>
+      <LabeledField label="Type"><Field type="select" options={CM_TYPES} value={v.type} onChange={(x) => set("type", x || "Sales return")} /></LabeledField>
+      <LabeledField label="Settlement">
+        <select className="ledger-field" value={v.settlement} onChange={(e) => set("settlement", e.target.value)}>
+          {CM_SETTLEMENTS.map((s) => <option key={s} value={s} disabled={s === CM_SETTLE_AR && arDisabled}>{s}{s === CM_SETTLE_AR && arDisabled ? " — invoice fully paid" : ""}</option>)}
+        </select>
+      </LabeledField>
+      <LabeledField label="Reason (printed on the CM)" wide><Field value={v.reason} onChange={(x) => set("reason", x)} /></LabeledField>
+      {cwt && <div className="qf-hint">The customer withheld {fmtPlain(cwt.cwt)} on this invoice{cwt.atc ? ` (ATC ${cwt.atc})` : ""}. If this return reduces the income payment, the customer may need to adjust their 2307 / QAP. The CWT log isn't changed.</div>}
+      <div className="modal-lines">
+        <div className="ml-lines-label">Lines</div>
+        {v.lines.map((l, i) => {
+          const cl = c.lines[i];
+          return (
+            <div key={l.id} className="ml-line-card">
+              <div className="ml-line-head"><span>Line {i + 1}</span>{v.lines.length > 1 && <button type="button" className="del-btn" onClick={() => setV((p) => ({ ...p, lines: p.lines.filter((x) => x.id !== l.id) }))}><X size={13} /></button>}</div>
+              <div className="ml-line-grid">
+                <LabeledField label="Description / item" wide><Field value={l.desc} onChange={(x) => updLine(l.id, { desc: x })} /></LabeledField>
+                <LabeledField label="Qty (optional)"><Field value={l.qty} onChange={(x) => updLine(l.id, { qty: x })} /></LabeledField>
+                <LabeledField label="Amount (net of VAT)"><Field type="number" align="right" value={l.amount} onChange={(x) => updLine(l.id, { amount: x })} /></LabeledField>
+                <LabeledField label={classes.length === 1 && v.invoiceMode === "haki" ? "VAT Type (locked to the invoice)" : "VAT Type"}>
+                  <select className="ledger-field" value={l.vatClass} disabled={classes.length === 1 && v.invoiceMode === "haki"} onChange={(e) => updLine(l.id, { vatClass: e.target.value, vatOverride: "" })}>
+                    {classes.map((k) => <option key={k} value={k}>{k}</option>)}
+                  </select>
+                </LabeledField>
+                <LabeledField label={`Output VAT (computed ${fmtPlain(cl.computedVat)})`}><Field type="number" align="right" value={l.vatOverride === "" || l.vatOverride == null ? cl.computedVat : l.vatOverride} onChange={(x) => updLine(l.id, { vatOverride: x })} disabled={l.vatClass !== "Taxable"} /></LabeledField>
+                <LabeledField label="Account (default from settings)"><Field type="combo" options={acctOptions} value={l.account || (v.type === "Sales allowance" ? cmAccounts(data).salesAllowances : cmAccounts(data).salesReturns)} onChange={(x) => updLine(l.id, { account: x })} /></LabeledField>
+              </div>
+            </div>
+          );
+        })}
+        <AddRowBtn onClick={() => setV((p) => ({ ...p, lines: [...p.lines, blankCmLine(classes[0])] }))}>Add another line</AddRowBtn>
+      </div>
+      {vatWarn.length > 0 && <div className="qf-hint imp-warn">Output VAT differs from 12% of the amount by more than ₱1.00 on {vatWarn.length} line{vatWarn.length === 1 ? "" : "s"}.</div>}
+      {v.type === "Sales return" && (
+        <div className="modal-lines cm-goods">
+          <label className="qf-check"><input type="checkbox" checked={!!(v.goods && v.goods.enabled)} onChange={(e) => set("goods", { ...(v.goods || {}), enabled: e.target.checked })} /> Goods returned to stock</label>
+          {v.goods && v.goods.enabled && (
+            <div className="ml-line-grid" style={{ marginTop: 8 }}>
+              <LabeledField label="Cost amount"><Field type="number" align="right" value={v.goods.cost} onChange={(x) => set("goods", { ...v.goods, cost: x })} /></LabeledField>
+              <LabeledField label=" "><label className="qf-check"><input type="checkbox" checked={!!v.goods.notResaleable} onChange={(e) => set("goods", { ...v.goods, notResaleable: e.target.checked })} /> Not resaleable (Loss on Returns)</label></LabeledField>
+              <LabeledField label={v.goods.notResaleable ? "Loss on Returns account" : "Inventory account"}><Field type="combo" options={acctOptions} value={(v.goods.notResaleable ? v.goods.lossAccount : v.goods.inventoryAccount) || (v.goods.notResaleable ? cmAccounts(data).lossOnReturns : cmAccounts(data).inventory)} onChange={(x) => set("goods", { ...v.goods, [v.goods.notResaleable ? "lossAccount" : "inventoryAccount"]: x })} /></LabeledField>
+              <LabeledField label="Cost of Sales account"><Field type="combo" options={acctOptions} value={v.goods.cosAccount || cmAccounts(data).costOfSales} onChange={(x) => set("goods", { ...v.goods, cosAccount: x })} /></LabeledField>
+            </div>
+          )}
+        </div>
+      )}
+      <ComputedPreview items={[["Net", fmt(c.totalNet)], ["Output VAT", fmt(c.totalVat)], ["Total credit", fmt(c.total)], ["Remaining creditable", fmt(remaining)]]} />
+      {errors.length > 0 && <div className="qf-error">{errors.join(" ")}</div>}
+    </EntryModalShell>
+  );
+}
+
+function CreditMemosPage({ data, setData, onNavigate }) {
+  const lock = React.useContext(LockPeriodContext);
+  const [modal, setModal] = useState(null);
+  const [confirm, setConfirm] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [filter, setFilter] = usePeriodFilter();
+  const [search, setSearch] = useState("");
+  const sel = useRowSelection();
+  const flash = (text, type = "success") => { setMsg({ type, text }); setTimeout(() => setMsg(null), 6000); };
+  const importHook = useJournalImport("creditmemos", data, ({ newRows }) => setData((d) => ({ ...d, creditMemos: [...(d.creditMemos || []), ...newRows] })));
+  const all = (data.creditMemos || []).map((x) => ({ ...computeCreditMemo(x, data), status: cmStatus(data, x), jv: cmPostedJv(data, x) }));
+  const rows = all.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["cmNo", "customer", "tin", "origInvoiceNo", "reason"], search))
+    .sort((a, b) => (parseAppDate(a.date) || 0) - (parseAppDate(b.date) || 0));
+  const exportHook = useJournalExport("creditmemos", data, rows, Object.fromEntries(data.coa.map((a) => [a.code, a])));
+  const pg = usePagination(rows);
+  const totals = rows.reduce((a, r) => ({ net: a.net + r.totalNet, vat: a.vat + r.totalVat, total: a.total + r.total }), { net: 0, vat: 0, total: 0 });
+  const acc = cmAccounts(data);
+  const acctName = (code) => { const a = data.coa.find((x) => x.code === code); return a ? `${code} ${a.name}` : code || "—"; };
+
+  const askPost = (ids) => {
+    const list = all.filter((r) => ids.includes(r.id) && r.status === "Draft");
+    if (!list.length) return;
+    const locked = list.filter((r) => isDateLocked(r.date, lock));
+    if (locked.length) { flash(`Can't post ${locked.map((r) => r.cmNo).join(", ")} — the books are locked through ${lockLabel(lock)}.`, "error"); return; }
+    const missing = [...new Set(list.flatMap((r) => cmMissingAccounts(data, r)))];
+    if (missing.length) {
+      const labels = missing.map((k) => (CM_ACCOUNT_DEFS.find((x) => x[0] === k) || [])[1]).join(", ");
+      setConfirm({ title: "Missing accounts", confirmLabel: "Create and continue",
+        message: `Posting needs these accounts, which aren't in the Chart of Accounts yet: ${labels}. Create them now? (You can change them in Company Details → Default accounts.)`,
+        onConfirm: () => { setData((d) => missing.reduce((acc2, k) => createCmAccount(acc2, k), d)); setConfirm(null); flash("Accounts created — click Post again."); } });
+      return;
+    }
+    const one = list.length === 1 ? buildCreditMemoJv(data, list[0]) : null;
+    setConfirm({
+      title: list.length === 1 ? `Post ${list[0].cmNo}` : `Post ${list.length} credit memos`, confirmLabel: "Post to General Journal",
+      message: one
+        ? `Creates General Journal entry ${one.jvNo} dated ${one.date}: ${one.lines.map((l) => `${l.debit ? "Dr" : "Cr"} ${acctName(l.account)} ${fmtPlain(l.debit || l.credit)}`).join(" · ")}.`
+        : `Creates ${list.length} General Journal entries, each dated on its CM date: ${list.map((r) => `${r.cmNo} (${r.date})`).join(", ")}.`,
+      onConfirm: () => { setData((d) => postCreditMemos(d, list.map((r) => r.id))); setConfirm(null); sel.clear(); flash(`Posted ${list.length} credit memo${list.length === 1 ? "" : "s"} to the General Journal.`); },
+    });
+  };
+  const askUnpost = (r) => {
+    if (isDateLocked(r.date, lock)) { flash(`Can't unpost ${r.cmNo} — the books are locked through ${lockLabel(lock)}.`, "error"); return; }
+    const applied = [...(data.receipts || []), ...(data.disbursements || [])].some((x) => x.appliedToCreditMemoId === r.id);
+    if (applied) { flash(`Can't unpost ${r.cmNo} — it has been applied to a payment or refund.`, "error"); return; }
+    setConfirm({ title: `Unpost ${r.cmNo}`, danger: true, confirmLabel: "Unpost", message: `Deletes General Journal entry ${r.jv ? r.jv.jvNo : ""} and returns ${r.cmNo} to Draft.`,
+      onConfirm: () => { setData((d) => unpostCreditMemo(d, r.id)); setConfirm(null); } });
+  };
+  const askDelete = (ids) => {
+    const posted = all.filter((r) => ids.includes(r.id) && r.status === "Posted");
+    if (posted.length) { flash(`Unpost ${posted.map((r) => r.cmNo).join(", ")} before deleting.`, "error"); return; }
+    setConfirm({ title: "Delete credit memo", danger: true, confirmLabel: "Delete", message: `Delete ${ids.length} draft credit memo${ids.length === 1 ? "" : "s"}? This cannot be undone.`,
+      onConfirm: () => { setData((d) => ({ ...d, creditMemos: d.creditMemos.filter((x) => !ids.includes(x.id)) })); sel.clear(); setConfirm(null); } });
+  };
+  const missingKeys = CM_ACCOUNT_DEFS.filter(([k, , , def]) => def && !acc[k]).map(([k]) => k);
+  const missingAccts = missingKeys.map((k) => (CM_ACCOUNT_DEFS.find((x) => x[0] === k) || [])[1]);
+
+  return (
+    <div>
+      <SectionHeader icon={Undo2} title="Credit Memos"
+        subtitle="Register of sales returns and allowances — not a book of accounts. A credit memo reaches the books only when you post it, as a General Journal entry dated on the CM date."
+        right={<div className="header-actions"><ImportExportBar journalKey="creditmemos" data={data} importHook={importHook} /><ExportBar exportHook={exportHook} /></div>} />
+      <ImportStatus status={importHook.status} />
+      <ExportStatus status={exportHook.status} />
+      {msg && <div className={"import-msg" + (msg.type === "error" ? " error" : "")}>{msg.text}</div>}
+      {missingAccts.length > 0 && (
+        <div className="pc-hint"><Info size={13} /> Missing default accounts: {missingAccts.join(", ")}.
+          <button className="vs-link" onClick={() => setData((d) => missingKeys.reduce((a, k) => createCmAccount(a, k), d))}>Create them</button>
+          {onNavigate && <button className="vs-link" onClick={() => onNavigate("company")}>Choose existing accounts</button>}</div>
+      )}
+      {sel.selected.size > 0 && (
+        <SelectionBar count={sel.selected.size} onClear={sel.clear}>
+          <button className="io-btn accent" onClick={() => askPost([...sel.selected])}>Post selected</button>
+          <button className="io-btn danger" onClick={() => askDelete([...sel.selected])}><Trash2 size={13} /> Delete selected</button>
+        </SelectionBar>
+      )}
+      <div className="ledger-wrap">
+        <div className="table-toolbar">
+          <div className="toolbar-left">
+            <PeriodFilterBar filter={filter} setFilter={setFilter} years={getAvailableYears(data)} />
+            <SearchBar value={search} onChange={setSearch} placeholder="Search CM no., customer, invoice, reason…" />
+            {pg.total > 25 && <PageSizeSelect pg={pg} />}
+          </div>
+          <AddRowBtn onClick={() => setModal({})}>New credit memo</AddRowBtn>
+        </div>
+        <div className="table-scroll">
+          <table className="ledger-table">
+            <thead><tr>
+              <th style={{ width: 32 }}><SelectAllCheckbox ids={pg.pageRows.map((r) => r.id)} selected={sel.selected} toggleAll={sel.toggleAll} /></th>
+              <th style={{ minWidth: 100 }}>CM No.</th><th style={{ minWidth: 90 }}>CM Date</th><th style={{ minWidth: 160 }}>Customer</th>
+              <th style={{ minWidth: 130 }}>Original invoice</th><th style={{ minWidth: 100 }}>Type</th><th style={{ minWidth: 140 }}>Settlement</th>
+              <th className="num-head" style={{ minWidth: 100 }}>Net</th><th className="num-head" style={{ minWidth: 90 }}>VAT</th><th className="num-head" style={{ minWidth: 100 }}>Total</th>
+              <th style={{ minWidth: 120 }}>Status</th><th style={{ minWidth: 170 }}></th>
+            </tr></thead>
+            <tbody>
+              {rows.length === 0 && <tr><td colSpan={12} className="empty-row">{all.length ? "No credit memos match this filter." : "No credit memos yet — add one above."}</td></tr>}
+              {pg.pageRows.map((r) => (
+                <tr key={r.id} className={sel.selected.has(r.id) ? "row-selected" : ""}>
+                  <td className="text-center"><RowCheckbox id={r.id} selected={sel.selected} toggle={sel.toggle} /></td>
+                  <td>{r.cmNo}</td><td>{r.date}</td><td><div className="vt-desc" title={r.customer}>{r.customer}</div></td>
+                  <td>{r.origInvoiceNo || "—"}<div className="vt-sub">{r.origInvoiceDate}{r.invoiceMode === "external" ? " · not in Haki" : ""}</div></td>
+                  <td>{r.type}</td><td>{r.settlement}</td>
+                  <td className="num">{fmtPlain(r.totalNet)}</td><td className="num">{fmtPlain(r.totalVat)}</td><td className="num">{fmtPlain(r.total)}</td>
+                  <td>{r.status === "Posted"
+                    ? <button className="td-tag imp-received imp-badge" onClick={() => onNavigate && onNavigate("generaljournal")} title="Open the General Journal">Posted · {r.jv.jvNo}</button>
+                    : <span className="td-tag imp-unposted">Draft</span>}</td>
+                  <td><div className="vt-actions">
+                    {r.status === "Draft" ? <button className="io-btn vt-act accent" onClick={() => askPost([r.id])}>Post</button> : <button className="io-btn vt-act" onClick={() => askUnpost(r)}>Unpost</button>}
+                    <button className="io-btn vt-act" onClick={() => printCreditMemoPdf(data, r).catch(() => flash("Couldn't build the PDF — it needs an internet connection the first time.", "error"))}>Print</button>
+                    <EditBtn disabled={r.status === "Posted"} title={r.status === "Posted" ? "Unpost first to change the amounts" : undefined} onClick={() => setModal({ row: (data.creditMemos || []).find((x) => x.id === r.id) })} />
+                    {r.status === "Posted" ? <DelBtnLocked title="Unpost it first" /> : <DelBtn onClick={() => askDelete([r.id])} />}
+                  </div></td>
+                </tr>
+              ))}
+            </tbody>
+            {rows.length > 0 && <tfoot><tr><td colSpan={7} className="totals-label">Totals</td><td className="num">{fmtPlain(totals.net)}</td><td className="num">{fmtPlain(totals.vat)}</td><td className="num">{fmtPlain(totals.total)}</td><td colSpan={2}></td></tr></tfoot>}
+          </table>
+        </div>
+        <PaginationBar pg={pg} />
+      </div>
+      {modal && (
+        <CreditMemoModal data={data} initial={modal.row} onCancel={() => setModal(null)}
+          onSubmit={(cm) => { setData((d) => ({ ...d, creditMemos: upsertById(d.creditMemos || [], cm) })); setModal(null); }} />
+      )}
+      {confirm && <ConfirmModal title={confirm.title} message={confirm.message} confirmLabel={confirm.confirmLabel} danger={confirm.danger} onCancel={() => setConfirm(null)} onConfirm={confirm.onConfirm} />}
+    </div>
+  );
+}
+
+// Adds a missing default account to the COA (next free code from the suggested one) and selects it.
+function createCmAccount(d, k) {
+  const def = (CM_ACCOUNT_DEFS.find((x) => x[0] === k) || [])[3];
+  if (!def) return d;
+  const used = new Set((d.coa || []).map((a) => String(a.code)));
+  let code = Number(def[0]);
+  while (used.has(String(code))) code++;
+  const [, name, type, category, accountType, notes] = def;
+  const coa = [...d.coa, { id: String(code), code: String(code), name, type, category, accountType, notes }].sort((a, b) => String(a.code).localeCompare(String(b.code), undefined, { numeric: true }));
+  return { ...d, coa, cmAccounts: { ...(d.cmAccounts || {}), [k]: String(code) } };
+}
+// Accounts a credit memo needs before it can post.
+function cmMissingAccounts(data, cm) {
+  const acc = cmAccounts(data);
+  const need = [cm.type === "Sales allowance" ? "salesAllowances" : "salesReturns", { [CM_SETTLE_REFUND]: "refundPayable", [CM_SETTLE_CREDIT]: "customerCredits" }[cm.settlement]].filter(Boolean);
+  if (cm.goods && cm.goods.enabled && cm.goods.notResaleable && !cm.goods.lossAccount) need.push("lossOnReturns");
+  const codes = new Set((data.coa || []).map((a) => a.code));
+  return need.filter((k) => !acc[k] || !codes.has(acc[k]));
+}
+
+// Company Details → Default accounts (credit memos).
+function DefaultAccountsCard({ data, setData }) {
+  const acc = cmAccounts(data);
+  const acctOptions = data.coa.map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
+  const set = (k, v) => setData((d) => ({ ...d, cmAccounts: { ...(d.cmAccounts || {}), [k]: v } }));
+  const create = (k) => setData((d) => createCmAccount(d, k));
+  return (
+    <div className="form-card imp-settings">
+      <div className="sub-block-title">Default accounts — credit memos</div>
+      <p className="rc-note">Accounts the Credit Memos register posts to.</p>
+      <div className="form-grid">
+        {CM_ACCOUNT_DEFS.map(([k, label, , def]) => (
+          <LabeledField key={k} label={label}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <Field type="combo" options={acctOptions} value={(data.cmAccounts || {})[k] || acc[k]} onChange={(v) => set(k, v)} />
+              {def && !acc[k] && <button className="io-btn accent" onClick={() => create(k)}>Create</button>}
+            </div>
+          </LabeledField>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /* ============================== GENERAL LEDGER ============================== */
 
 function GeneralLedgerPage({ data, postings, coaMap }) {
@@ -7524,7 +8108,10 @@ function computeIncomeStatement(postings, coa, start, end, begInv, endInv) {
   const sumCode = (code) => { let d = 0, c = 0; postings.forEach((p) => { if (p.code === code && inRange(p.date, start, end)) { d += p.debit; c += p.credit; } }); return { d, c }; };
   const sales = sumCode("4000").c - sumCode("4000").d;
   const salesDiscount = sumCode("4001").d - sumCode("4001").c;
-  const netSales = round2(sales - salesDiscount);
+  // Sales returns and allowances (credit memos post here): every Revenue account named like it.
+  const salesReturns = coa.filter((a) => a.type === "Revenue" && a.code !== "4001" && /sales returns?|allowances?/i.test(a.name || ""))
+    .reduce((s, a) => { const x = sumCode(a.code); return s + x.d - x.c; }, 0);
+  const netSales = round2(sales - salesDiscount - salesReturns);
   const purchases = sumCode("5001").d - sumCode("5001").c;
   const handling = sumCode("5002").d - sumCode("5002").c;
   const purchReturns = sumCode("5003").c - sumCode("5003").d;
@@ -7544,7 +8131,7 @@ function computeIncomeStatement(postings, coa, start, end, begInv, endInv) {
   }).filter((e) => e.amount !== 0);
   const totalExpenses = round2(expenses.reduce((a, e) => a + e.amount, 0));
   const netIncome = round2(grossProfit + otherIncome - totalExpenses);
-  return { sales: round2(sales), salesDiscount: round2(salesDiscount), netSales, begInv, purchases: round2(purchases), handling: round2(handling), purchReturns: round2(purchReturns), endInv, cogs, costOfServices, totalCostOfServices, grossProfit, otherIncome: round2(otherIncome), expenses, totalExpenses, netIncome };
+  return { sales: round2(sales), salesDiscount: round2(salesDiscount), salesReturns: round2(salesReturns), netSales, begInv, purchases: round2(purchases), handling: round2(handling), purchReturns: round2(purchReturns), endInv, cogs, costOfServices, totalCostOfServices, grossProfit, otherIncome: round2(otherIncome), expenses, totalExpenses, netIncome };
 }
 
 function IncomeStatementPage({ data, setData, postings, coaMap }) {
@@ -7621,8 +8208,9 @@ function IncomeStatementPage({ data, setData, postings, coaMap }) {
           <tbody>
             <tr className="pnl-section"><td colSpan={2}>Revenue</td></tr>
             <tr className="pnl-line"><td>Sales</td><td className="num">{fmtPlain(stmt.sales)}</td></tr>
-            <tr className="pnl-line"><td>Sales Returns</td><td className="num">({fmtPlain(stmt.salesDiscount)})</td></tr>
-            <tr className="pnl-total"><td>Total Revenue</td><td className="num">{fmtPlain(stmt.netSales)}</td></tr>
+            <tr className="pnl-line"><td>Sales Discount</td><td className="num">({fmtPlain(stmt.salesDiscount)})</td></tr>
+            <tr className="pnl-line"><td>Sales Returns and Allowances</td><td className="num">({fmtPlain(stmt.salesReturns)})</td></tr>
+            <tr className="pnl-total"><td>Net Sales</td><td className="num">{fmtPlain(stmt.netSales)}</td></tr>
 
             <tr className="pnl-section"><td colSpan={2}>Cost of Goods Sold</td></tr>
             <tr className="pnl-line">
@@ -7779,6 +8367,14 @@ function BalanceSheetPage({ data, postings, coaMap }) {
 // appliedToPurchaseId / appliedToSalesId. An invoice's outstanding balance is its recorded total
 // minus every payment applied to it — partial/installment payments need no special handling since
 // multiple payment rows can point at the same invoice.
+// Payments that settle invoices: for AR, Cash Receipts plus posted credit memos applied to open AR.
+function agingPayments(cfg, data, exceptCmId) {
+  const base = data[cfg.paymentsKey] || [];
+  if (cfg !== AGING_SIDES.AR) return base;
+  const cms = (data.creditMemos || []).filter((cm) => cm.id !== exceptCmId && cm.settlement === "Apply to open AR" && cm.origInvoiceId && cmPostedJv(data, cm))
+    .map((cm) => ({ appliedToSalesId: cm.origInvoiceId, amount: computeCreditMemo(cm, data).total }));
+  return [...base, ...cms];
+}
 function paymentsAppliedTo(invoiceId, payments, refField) {
   if (!invoiceId) return 0;
   return (payments || []).reduce((s, p) => s + (p[refField] === invoiceId ? num(p.amount) : 0), 0);
@@ -7811,7 +8407,7 @@ function openInvoiceOptions(cfg, data, partyName, keepId) {
   const party = (partyName || "").trim().toLowerCase();
   const opts = (data[cfg.invoicesKey] || [])
     .filter((inv) => inv.terms === "Credit" && (inv[cfg.partyField] || "").trim().toLowerCase() === party && party !== "")
-    .map((inv) => ({ inv, outstanding: getOutstandingBalance(inv, data[cfg.paymentsKey], cfg.refField) }))
+    .map((inv) => ({ inv, outstanding: getOutstandingBalance(inv, agingPayments(cfg, data), cfg.refField) }))
     .filter((x) => x.outstanding > 0.01 || x.inv.id === keepId)
     .map(({ inv, outstanding }) => ({
       value: inv.id,
@@ -7823,8 +8419,11 @@ function openInvoiceOptions(cfg, data, partyName, keepId) {
 // Open invoices for aging: credit-terms only (a cash invoice is settled at point of sale, not a
 // payable/receivable), dated on/before the as-of date, with a positive outstanding balance.
 function buildAgingRows(cfg, data, asOfDate) {
-  const payments = data[cfg.paymentsKey] || [];
-  return (data[cfg.invoicesKey] || [])
+  const payments = agingPayments(cfg, data);
+  // Credits for future invoices are unapplied credits: a negative line per customer.
+  const unapplied = cfg !== AGING_SIDES.AR ? [] : (data.creditMemos || []).filter((cm) => cm.settlement === "Credit for future invoices" && cmPostedJv(data, cm) && (parseAppDate(cm.date) || 0) <= asOfDate)
+    .map((cm) => { const t = computeCreditMemo(cm, data).total; return { id: "cm:" + cm.id, party: (cm.customer || "—").trim() || "—", invNo: `Unapplied credits — ${cm.cmNo}`, date: cm.date, total: -t, paid: 0, outstanding: -t, ageDays: 0, bucket: "Current" }; });
+  return [...unapplied, ...(data[cfg.invoicesKey] || [])
     .map((inv) => {
       if (inv.terms !== "Credit") return null;
       const d = parseAppDate(inv.date);
@@ -7839,7 +8438,7 @@ function buildAgingRows(cfg, data, asOfDate) {
         date: inv.date, total, paid, outstanding, ageDays, bucket: agingBucket(ageDays),
       };
     })
-    .filter(Boolean);
+    .filter(Boolean)];
 }
 
 function AgingReportPage({ data, side }) {
@@ -10661,6 +11260,29 @@ function buildSlsRowsFromSales(data, month, year) {
     const g = groups.get(key);
     g.exemptSales += num(r.exempt); g.zeroRatedSales += num(r.zeroRated); g.taxableSales += num(r.vatable); g.outputVat += num(r.outputVat);
   });
+  // Posted credit memos dated in the month net against the same customer (same TIN) — never another one.
+  postedCreditMemoEntries(data).filter((jv) => inRange(jv.date, start, end)).forEach((jv) => {
+    const cust = data.customers.find((c) => (c.name || "").toLowerCase() === (jv.customer || "").toLowerCase());
+    const tin = ((cust && cust.tin) || jv.customerTin || "").replace(/\D/g, "");
+    const key = tin || `NOTIN:${(jv.customer || "").toLowerCase()}`;
+    if (!groups.has(key)) {
+      const isIndiv = cust && cust.type === "Individual";
+      groups.set(key, {
+        tin, partyName: isIndiv ? "" : ((cust && (cust.name || cust.registeredName)) || jv.customer || ""),
+        surname: isIndiv ? cust.surname : "", firstName: isIndiv ? cust.firstName : "", middleName: isIndiv ? cust.middleName : "",
+        address1: (cust && cust.address) || "", address2: "",
+        exemptSales: 0, zeroRatedSales: 0, taxableSales: 0, outputVat: 0, sortKey: reliefPartySortKey(cust, jv.customer),
+      });
+    }
+    const g = groups.get(key);
+    g.hasCreditMemo = true;
+    jv.cmLines.forEach((l) => {
+      if (l.vatClass === "Exempt") g.exemptSales -= num(l.net);
+      else if (l.vatClass === "Zero-Rated") g.zeroRatedSales -= num(l.net);
+      else g.taxableSales -= num(l.net);
+      g.outputVat -= num(l.vat);
+    });
+  });
   const rows = Array.from(groups.values()).map((g) => ({ ...g, exemptSales: round2(g.exemptSales), zeroRatedSales: round2(g.zeroRatedSales), taxableSales: round2(g.taxableSales), outputVat: round2(g.outputVat) }));
   rows.sort((a, b) => (a.sortKey || "").localeCompare(b.sortKey || ""));
   return rows;
@@ -10850,6 +11472,30 @@ function SLSPIPage({ data }) {
   const previewName = (r) => subMode === "SLI" ? r.suppliersName : (r.partyName || [r.surname, r.firstName, r.middleName].filter(Boolean).join(" "));
   const previewTin = (r) => subMode === "SLI" ? "" : (r.tin ? reliefFormatTIN(r.tin) : "— no TIN —");
   const previewAmt = (r) => subMode === "SLP" ? r.inputVat : subMode === "SLS" ? r.outputVat : r.vat;
+  // SLS netting checks: month net negative but quarter positive → offset; quarter negative → warning.
+  const slsQuarter = useMemo(() => {
+    if (subMode !== "SLS") return null;
+    const q0 = Math.floor((month - 1) / 3) * 3 + 1;
+    const qTot = new Map();
+    [q0, q0 + 1, q0 + 2].forEach((m) => buildSlsRowsFromSales(data, m, year).forEach((r) => {
+      const k = r.tin || r.partyName; const t = qTot.get(k) || 0;
+      qTot.set(k, round2(t + r.taxableSales + r.exemptSales + r.zeroRatedSales));
+    }));
+    const by = aggregateVatByYear(data).get(year);
+    const vm = by ? by[month - 1] : null;
+    const qv = by ? [q0, q0 + 1, q0 + 2].reduce((a, m) => ({ out: a.out + by[m - 1].outputVat, sales: a.sales + by[m - 1].vatable + by[m - 1].exempt + by[m - 1].zeroRated }), { out: 0, sales: 0 }) : { out: 0, sales: 0 };
+    const qSls = [q0, q0 + 1, q0 + 2].reduce((a, m) => { buildSlsRowsFromSales(data, m, year).forEach((r) => { a.out += r.outputVat; a.sales += r.taxableSales + r.exemptSales + r.zeroRatedSales; }); return a; }, { out: 0, sales: 0 });
+    const drafts = (data.creditMemos || []).filter((cm) => cmStatus(data, cm) === "Draft" && inRange(cm.date, new Date(year, q0 - 1, 1), monthEnd(year, q0 + 1)));
+    return { qTot, q: Math.floor((month - 1) / 3) + 1, vatMonthOut: vm ? round2(vm.outputVat) : 0, vatQOut: round2(qv.out), slsQOut: round2(qSls.out), vatQSales: round2(qv.sales), slsQSales: round2(qSls.sales), drafts };
+  }, [data, subMode, month, year]);
+  const slsBadge = (r) => {
+    if (!slsQuarter) return null;
+    const net = round2(r.taxableSales + r.exemptSales + r.zeroRatedSales);
+    const qn = slsQuarter.qTot.get(r.tin || r.partyName) || 0;
+    if (qn < -0.005) return <span className="td-tag ewt-tag-warn" title={`Net negative — credit memo exceeds this customer's sales for Q${slsQuarter.q}. Validate the DAT in the BIR validation module before filing.`}>Quarter net negative</span>;
+    if (net < -0.005) return <span className="td-tag reclass">Month net negative, offset in quarter</span>;
+    return r.hasCreditMemo ? <span className="td-tag system">Net of credit memo</span> : null;
+  };
 
   return (
     <div>
@@ -10870,6 +11516,14 @@ function SLSPIPage({ data }) {
         </div>
       </div>
 
+      {slsQuarter && slsQuarter.drafts.length > 0 && <div className="pc-hint"><Info size={13} /> {slsQuarter.drafts.length} draft credit memo{slsQuarter.drafts.length === 1 ? " is" : "s are"} dated in Q{slsQuarter.q} {year} and not in the SLS until posted.</div>}
+      {slsQuarter && (() => {
+        const ok = Math.abs(slsQuarter.slsQOut - slsQuarter.vatQOut) < 0.01 && Math.abs(slsQuarter.slsQSales - slsQuarter.vatQSales) < 0.01;
+        return <div className={"vs-check " + (ok ? "ok" : "warn")} style={{ marginTop: 0, marginBottom: 14 }}>
+          <div className="vs-check-head">{ok ? <Check size={14} /> : <Info size={14} />} SLS (net of credit memos) vs VAT Schedule — Q{slsQuarter.q} {year}</div>
+          <div>Sales: SLS {fmtPlain(slsQuarter.slsQSales)} · VAT Schedule {fmtPlain(slsQuarter.vatQSales)} — Output VAT: SLS {fmtPlain(slsQuarter.slsQOut)} · VAT Schedule {fmtPlain(slsQuarter.vatQOut)}</div>
+        </div>;
+      })()}
       {sourceRows.length === 0 ? (
         <div className="empty-panel">No {sourceLabel.toLowerCase()} entries found for {MONTHS[month - 1]} {year}.</div>
       ) : (
@@ -10885,7 +11539,7 @@ function SLSPIPage({ data }) {
                 <thead><tr><th>Payee (alphabetical)</th><th>TIN</th><th className="num-head">{subMode === "SLP" ? "Input VAT" : subMode === "SLS" ? "Output VAT" : "VAT"}</th></tr></thead>
                 <tbody>
                   {sourceRows.map((r, i) => (
-                    <tr key={i}><td>{previewName(r) || "—"}</td><td>{previewTin(r)}</td><td className="num">{fmt(previewAmt(r))}</td></tr>
+                    <tr key={i}><td>{previewName(r) || "—"} {subMode === "SLS" && slsBadge(r)}</td><td>{previewTin(r)}</td><td className="num">{fmt(previewAmt(r))}</td></tr>
                   ))}
                 </tbody>
                 <tfoot><tr>
@@ -11368,6 +12022,13 @@ function Style() {
       .ewt-tab { background: none; border: none; border-bottom: 2px solid transparent; padding: 7px 10px; font: inherit; font-size: 12.5px; color: var(--text-secondary); cursor: pointer; }
       .ewt-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
       .tax-acct-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 14px; }
+      .vs-table tbody tr.vs-cm td { color: var(--negative); font-style: italic; background: var(--bg-surface); }
+      .vs-cm-link { font-size: 11px; color: var(--negative); text-align: left; }
+      .cm-inv-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .cm-inv-row > select { flex: 0 0 auto; }
+      .cm-inv-row > .combo-wrap { flex: 1; min-width: 220px; }
+      .cm-ext { display: flex; gap: 6px; flex: 1; }
+      .cm-goods { border-top: 1px solid var(--border); padding-top: 10px; }
       .vt-toast { position: fixed; right: 20px; bottom: 20px; z-index: 1000; max-width: 460px; display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border-radius: 9px; background: var(--success-bg); border: 1px solid var(--success-border); color: var(--success-text); font-size: 13px; box-shadow: var(--shadow-pop); }
       @media (max-width: 640px) { .vs-check-grid { grid-template-columns: 1fr 1fr; } }
       .vs-table thead .ewt-grp-other { background: var(--grp-other); }
