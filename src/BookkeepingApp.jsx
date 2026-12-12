@@ -2607,7 +2607,7 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "fixedassets" && <FixedAssetLedgerPage data={data} setData={guardedSetData} />}
           {page === "generalledger" && <GeneralLedgerDetailPage data={data} postings={postings} coaMap={coaMap} />}
           {page === "vat" && <VatSchedulePage data={data} setData={guardedSetData} postings={postings} onNavigate={setPage} />}
-          {page === "ewt" && <EwtSchedulePage data={data} setData={guardedSetData} postings={postings} />}
+          {page === "ewt" && <EwtSchedulePage data={data} setData={guardedSetData} postings={postings} onNavigate={setPage} />}
           {page === "ledger" && <GeneralLedgerPage data={data} postings={postings} coaMap={coaMap} />}
           {page === "transactions" && <TransactionDetailsPage data={data} setData={guardedSetData} postings={postings} coaMap={coaMap} />}
           {page === "trial" && <TrialBalancePage data={data} postings={postings} coaMap={coaMap} />}
@@ -2617,7 +2617,7 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "araging" && <AgingReportPage data={data} side="AR" />}
           {page === "importation" && <ImportationLedgerPage data={data} setData={guardedSetData} onNavigate={setPage} />}
           {page === "slspi" && <SLSPIPage data={data} />}
-          {page === "qap" && <QAPPage data={data} />}
+          {page === "qap" && <QAPPage data={data} setData={guardedSetData} />}
           {page === "sawt" && <SAWTPage data={data} />}
           {page === "form2307" && <Form2307Page data={data} setData={guardedSetData} />}
           {page === "alphalist" && <AlphalistEmployeesPage data={data} setData={guardedSetData} />}
@@ -3058,6 +3058,7 @@ function CompanyPage({ data, setData, saveState }) {
         </button>
       </div>
       <ImportationSettingsCard data={data} setData={setData} />
+      <TaxAccountsCard data={data} setData={setData} />
     </div>
   );
 }
@@ -3553,8 +3554,8 @@ function DisbEntryModal({ data, setData, initialRows, onCancel, onSubmit }) {
   const editing = !!(initialRows && initialRows.length);
   const first = editing ? initialRows[0] : null;
   const [h, setH] = useState(first
-    ? { date: first.date, tin: first.tin, vendor: first.vendor, cvNo: stripLineRefSuffix(first.cvNo), bankAccount: first.bankAccount }
-    : { date: todayMDY(), tin: "", vendor: "", cvNo: "", bankAccount: "Cash on Hand" });
+    ? { date: first.date, tin: first.tin, vendor: first.vendor, cvNo: stripLineRefSuffix(first.cvNo), bankAccount: first.bankAccount, birRemittance: first.birRemittance || "" }
+    : { date: todayMDY(), tin: "", vendor: "", cvNo: "", bankAccount: "Cash on Hand", birRemittance: "" });
   const [lines, setLines] = useState(editing
     ? initialRows.map((r) => ({ id: r.id, desc: r.desc, atc: r.atc, atcRate: r.atcRate, amount: r.amount, coaCode: r.coaCode, appliedToPurchaseId: r.appliedToPurchaseId || "", importEntryNo: r.importEntryNo || "" }))
     : [mkDisbLine()]);
@@ -3588,7 +3589,7 @@ function DisbEntryModal({ data, setData, initialRows, onCancel, onSubmit }) {
   const totals = computedLines.reduce((a, c) => ({ amount: a.amount + num(c.amount), ewt: a.ewt + num(c.ewt), net: a.net + num(c.net) }), { amount: 0, ewt: 0, net: 0 });
 
   const handleSubmit = () => onSubmit(expandEntryLines(lines, initialRows, (l, i, n) => computeDisbRow({
-    date: h.date, tin: h.tin, vendor: h.vendor, bankAccount: h.bankAccount, cvNo: lineRef(h.cvNo, i, n),
+    date: h.date, tin: h.tin, vendor: h.vendor, bankAccount: h.bankAccount, cvNo: lineRef(h.cvNo, i, n), birRemittance: h.birRemittance || "",
     desc: l.desc, atc: l.atc, atcRate: num(l.atcRate), amount: num(l.amount), coaCode: l.coaCode,
     appliedToPurchaseId: l.appliedToPurchaseId || "", importEntryNo: l.importEntryNo || "",
   })));
@@ -3601,6 +3602,7 @@ function DisbEntryModal({ data, setData, initialRows, onCancel, onSubmit }) {
         onAddNew={(typed) => setQuickAdd(typed)} addNewLabel="supplier" /></LabeledField>
       <LabeledField label="Payment Ref."><Field value={h.cvNo} onChange={(x) => setHeader("cvNo", x)} placeholder="CV-001" /></LabeledField>
       <LabeledField label="Bank Account"><Field type="select" options={BANK_ACCOUNTS} value={h.bankAccount} onChange={(x) => setHeader("bankAccount", x)} /></LabeledField>
+      <LabeledField label="Tax payment"><Field type="select" options={[{ value: "EWT", label: "BIR remittance – EWT (0619-E / 1601-EQ)" }]} value={h.birRemittance} onChange={(x) => setHeader("birRemittance", x)} /></LabeledField>
 
       <div className="modal-lines">
         <div className="ml-lines-label">Line items</div>
@@ -6530,8 +6532,9 @@ async function exportEwtSchedulePDF(data, s) {
   doc.save(`EWT-Schedule-${s.year}-A4-${todayFileStamp()}.pdf`);
 }
 
-function EwtSchedulePage({ data, setData, postings }) {
+function EwtSchedulePage({ data, setData, postings, onNavigate }) {
   const [year, setYear] = useState(new Date().getFullYear());
+  const [periodKey, setPeriodKey] = useState("Y");
   const sched = useMemo(() => computeEwtSchedule(data, year),
     [data.purchases, data.disbursements, data.atc, data.ewtSchedule, year]);
   const rows = ewtScheduleRows(sched);
@@ -6549,21 +6552,6 @@ function EwtSchedulePage({ data, setData, postings }) {
     return { ...d, ewtSchedule: { ...all, [year]: yr } };
   });
 
-  // Check strip: schedule vs QAP (same source rows) and vs credits posted to 2300 (EWT withheld).
-  const check = useMemo(() => {
-    let qap = 0;
-    for (let q = 1; q <= 4; q++) {
-      [...buildQapRowsFromPurchases(data, q, year), ...buildQapRowsFromDisbursements(data, q, year)].forEach((r) => { qap += num(r.ewt); });
-    }
-    const start = new Date(year, 0, 1), end = monthEnd(year, 11);
-    let gl = 0;
-    postings.forEach((p) => { if (p.code === "2300" && inRange(p.date, start, end)) gl += p.credit; });
-    return { qap: round2(qap), gl: round2(gl) };
-  }, [data, postings, year]);
-  const schedEwt = round2(sched.total.totalEwt);
-  const qapDiff = round2(schedEwt - check.qap), glDiff = round2(schedEwt - check.gl);
-  const summaryDiff = round2(sched.summaryTotal.ewt - sched.total.totalEwt) || round2(sched.summaryTotal.taxBase - sched.total.totalBase);
-  const reconciled = Math.abs(qapDiff) < 1 && Math.abs(glDiff) < 1;
 
   const reportExport = useReportExport(() => exportEwtSchedulePDF(data, sched), () => exportEwtScheduleExcel(data, sched));
   const exportHook = { exportPDF: reportExport.exportPDF, exportExcel: reportExport.exportExcel };
@@ -6602,7 +6590,8 @@ function EwtSchedulePage({ data, setData, postings }) {
       <SectionHeader icon={Percent} title="EWT Schedule" subtitle="Expanded withholding tax by rate group, per month and quarter, from the same rows as the QAP (Purchase Journal and Cash Disbursements with an ATC). A monitoring schedule for the 0619-E and 1601-EQ; it doesn't generate those forms."
         right={<div className="header-actions">
           <ExportBar exportHook={exportHook} />
-          <select className="year-select" value={year} onChange={(e) => setYear(Number(e.target.value))}>{getAvailableYears(data).map((y) => <option key={y} value={y}>{y}</option>)}</select>
+          <label className="vt-period">Year <select className="year-select" value={year} onChange={(e) => setYear(Number(e.target.value))}>{getAvailableYears(data).map((y) => <option key={y} value={y}>{y}</option>)}</select></label>
+          <label className="vt-period">Period <select className="year-select" value={periodKey} onChange={(e) => setPeriodKey(e.target.value)}>{VT_PERIOD_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
         </div>} />
       <ExportStatus status={reportExport.status} />
       <AtcRateReviewNotice data={data} setData={setData} />
@@ -6641,39 +6630,555 @@ function EwtSchedulePage({ data, setData, postings }) {
         </div>
       </div>
 
-      <div className="ewt-summary">
+      <EwtRecon data={data} setData={setData} postings={postings} year={year} periodKey={periodKey} setPeriodKey={setPeriodKey} onNavigate={onNavigate} />
+    </div>
+  );
+}
+
+/* ============================== EWT — ATC SUMMARY & RECONCILIATION (Schedule vs QAP vs GL) ============================== */
+// Schedule = ewtSourceRows (the QAP's own source rows). QAP = the snapshot saved when the QAP was last
+// generated for that quarter (the QAP is otherwise rebuilt live from the same rows, so comparing against
+// a live rebuild would always tie). GL = credits − debits on the EWT Payable account(s), excluding BIR
+// remittance entries, which show only as information.
+
+const EWT_NO_ATC = "No ATC (GL only)";
+function ewtPayableAccounts(data) {
+  const s = (data.taxAccounts || {}).ewtPayable;
+  return Array.isArray(s) && s.length ? s : ["2300"];
+}
+function isEwtRemittanceRow(r, accts) {
+  return r.birRemittance === "EWT" || (/bureau of internal revenue|^\s*bir\b/i.test(r.vendor || "") && accts.includes(r.coaCode));
+}
+// TIN key for matching: digits only, the 9-digit core plus the branch code padded to 5 digits.
+function ewtTinKey(tin) {
+  const d = String(tin || "").replace(/\D/g, "");
+  if (!d) return "";
+  return d.slice(0, 9) + d.slice(9).padStart(5, "0").slice(-5);
+}
+function ewtPayeeOf(data, e) {
+  const supp = (data.suppliers || []).find((s) => (s.name || "").toLowerCase() === (e.party || "").toLowerCase());
+  const tin = (supp && supp.tin) || e.row.tin || "";
+  const name = supp ? (supp.type === "Individual" ? [supp.surname, supp.firstName].filter(Boolean).join(", ") || supp.name : supp.name || supp.registeredName) : e.party;
+  return { tin, name: name || e.party || "", rowTin: e.row.tin || "", masterTin: supp ? supp.tin || "" : "" };
+}
+const ewtLineKey = (tin, name, atc) => `${ewtTinKey(tin) || "name:" + String(name || "").trim().toLowerCase()}|${atcKey(atc)}`;
+
+// Snapshot of the QAP as generated for a quarter: one line per payee + ATC with the three monthly columns.
+function buildQapSnapshot(data, quarter, year) {
+  const lines = new Map();
+  buildQapRows(data, quarter, year).forEach((r) => {
+    const name = r.partyName || [r.surname, r.firstName].filter(Boolean).join(", ");
+    const key = ewtLineKey(r.tin, name, r.atc);
+    const l = lines.get(key) || { key, tin: r.tin, name, atc: r.atc, rate: r.rate, base: [0, 0, 0], ewt: [0, 0, 0] };
+    const k = r.monthInfo.month - ((quarter - 1) * 3 + 1);
+    if (k >= 0 && k < 3) { l.base[k] = round2(l.base[k] + num(r.taxBase)); l.ewt[k] = round2(l.ewt[k] + num(r.ewt)); }
+    lines.set(key, l);
+  });
+  return { generatedAt: new Date().toISOString(), by: currentUserLabel(), lines: [...lines.values()] };
+}
+function saveQapSnapshot(setData, data, quarter, year) {
+  const snap = buildQapSnapshot(data, quarter, year);
+  setData((d) => ({ ...d, qapSnapshots: { ...(d.qapSnapshots || {}), [`${year}-Q${quarter}`]: snap } }));
+}
+
+const EWT_SQ_REASONS = { 1: "In schedule, not in QAP", 2: "In QAP, not in schedule", 3: "Amount differs", 4: "ATC differs", 5: "TIN / payee mismatch" };
+const EWT_SG_REASONS = { 1: "Manual General Journal entry to EWT Payable", 2: "GL line with no ATC / payee", 3: "EWT on the transaction but posted to another account", 4: "Dated in another period", 5: "Other / unmatched" };
+
+function computeEwtRecon(data, postings, year, key) {
+  const per = vatPeriod(year, key);
+  const accts = ewtPayableAccounts(data);
+  const atcByCode = new Map((data.atc || []).map((a) => [atcKey(a.code), a]));
+  const snaps = data.qapSnapshots || {};
+  const quartersIn = [...new Set(per.months.map((m) => Math.floor(m / 3)))];
+  const missingQ = quartersIn.filter((q) => !snaps[`${year}-Q${q + 1}`]);
+  const coveredMonths = per.months.filter((m) => !missingQ.includes(Math.floor(m / 3)));
+  const monthOf = (dstr) => { const d = parseAppDate(dstr); return d && d.getFullYear() === year ? d.getMonth() : -1; };
+
+  // Schedule transactions in the period.
+  const sched = [];
+  ewtSourceRows(data).forEach((e) => {
+    const m = monthOf(e.date);
+    if (!per.months.includes(m)) return;
+    const p = ewtPayeeOf(data, e);
+    sched.push({ ...e, m, key: `${e.source}:${e.row.id}`, tin: p.tin, name: p.name, rowTin: p.rowTin, masterTin: p.masterTin, atcK: atcKey(e.atc) });
+  });
+
+  // GL lines (EWT Payable), remittances separated out.
+  const rowLookup = {};
+  ["purchases", "disbursements"].forEach((k) => (data[k] || []).forEach((r) => { rowLookup[`${k}:${r.id}`] = r; }));
+  const remitIds = new Set((data.disbursements || []).filter((r) => isEwtRemittanceRow(r, accts)).map((r) => "disbursements:" + r.id));
+  const glMap = new Map();
+  let remitted = 0;
+  const outsideKeys = new Set();
+  postings.forEach((p) => {
+    if (!accts.includes(p.code)) return;
+    const k = `${p.journalKey}:${p.rowId}`;
+    const m = monthOf(p.date);
+    if (!per.months.includes(m)) { outsideKeys.add(k); return; }
+    if (remitIds.has(k)) { remitted += p.debit - p.credit; return; }
+    const r = rowLookup[k];
+    const g = glMap.get(k) || { key: k, date: p.date, m, source: p.source, ref: p.ref, party: p.party, desc: p.desc, journalKey: p.journalKey, rowId: p.rowId, atc: r && r.atc ? r.atc : "", gl: 0 };
+    g.gl += p.credit - p.debit;
+    glMap.set(k, g);
+  });
+
+  const sum = (arr, f) => round2(arr.reduce((a, x) => a + f(x), 0));
+  const schedEwt = sum(sched, (x) => x.ewt), schedBase = sum(sched, (x) => x.taxBase);
+  const glEwt = sum([...glMap.values()], (x) => x.gl);
+
+  // QAP lines (snapshot) in the covered months.
+  const qapLines = new Map();
+  coveredMonths.forEach((m) => {
+    const snap = snaps[`${year}-Q${Math.floor(m / 3) + 1}`];
+    (snap ? snap.lines : []).forEach((l) => {
+      const k = l.key || ewtLineKey(l.tin, l.name, l.atc);
+      const o = qapLines.get(k) || { key: k, tin: l.tin, name: l.name, atc: l.atc, rate: l.rate, base: 0, ewt: 0 };
+      o.base = round2(o.base + num(l.base[m % 3])); o.ewt = round2(o.ewt + num(l.ewt[m % 3]));
+      qapLines.set(k, o);
+    });
+  });
+  const schedCovered = sched.filter((x) => coveredMonths.includes(x.m));
+  const qapEwt = sum([...qapLines.values()], (x) => x.ewt), qapBase = sum([...qapLines.values()], (x) => x.base);
+  const schedCovEwt = sum(schedCovered, (x) => x.ewt), schedCovBase = sum(schedCovered, (x) => x.taxBase);
+
+  // ---- per ATC summary ----
+  const atcRows = new Map();
+  const atcRow = (code) => {
+    const k = code || EWT_NO_ATC;
+    if (!atcRows.has(k)) {
+      const a = atcByCode.get(atcKey(code)) || {};
+      atcRows.set(k, { atc: k, desc: code ? a.desc || "" : "Manual / untagged EWT Payable postings", rate: code ? num(a.rate) : null, payees: new Set(), base: 0, sched: 0, qap: 0, gl: 0, schedCov: 0 });
+    }
+    return atcRows.get(k);
+  };
+  sched.forEach((x) => { const r = atcRow(x.atcK); r.base += x.taxBase; r.sched += x.ewt; r.payees.add(ewtTinKey(x.tin) || x.name); if (coveredMonths.includes(x.m)) r.schedCov += x.ewt; });
+  qapLines.forEach((l) => { atcRow(atcKey(l.atc)).qap += l.ewt; });
+  glMap.forEach((g) => { atcRow(g.atc ? atcKey(g.atc) : "").gl += g.gl; });
+  const atcList = [...atcRows.values()].map((r) => {
+    const o = { ...r, payees: r.payees.size, base: round2(r.base), sched: round2(r.sched), qap: round2(r.qap), gl: round2(r.gl), schedCov: round2(r.schedCov) };
+    o.diffQap = round2(o.schedCov - o.qap); o.diffGl = round2(o.sched - o.gl);
+    o.rateExpected = o.rate != null ? round2(o.base * o.rate) : null;
+    o.rateFlag = o.rate != null && Math.abs(o.rateExpected - o.sched) > 1;
+    return o;
+  }).sort((a, b) => (a.atc === EWT_NO_ATC) - (b.atc === EWT_NO_ATC) || a.atc.localeCompare(b.atc));
+
+  // ---- Schedule vs QAP lines (payee + ATC) ----
+  const sq = new Map();
+  schedCovered.forEach((x) => {
+    const k = ewtLineKey(x.tin, x.name, x.atc);
+    const o = sq.get(k) || { key: "sq:" + k, tin: x.tin, name: x.name, atc: x.atc, sched: 0, schedBase: 0, qap: 0, qapBase: 0, txns: [], rowTinMismatch: false };
+    o.sched += x.ewt; o.schedBase += x.taxBase; o.txns.push(x);
+    if (x.masterTin && x.rowTin && ewtTinKey(x.masterTin) !== ewtTinKey(x.rowTin)) o.rowTinMismatch = true;
+    sq.set(k, o);
+  });
+  qapLines.forEach((l, k) => {
+    const o = sq.get(k) || { key: "sq:" + k, tin: l.tin, name: l.name, atc: l.atc, sched: 0, schedBase: 0, qap: 0, qapBase: 0, txns: [] };
+    o.qap += l.ewt; o.qapBase += l.base;
+    sq.set(k, o);
+  });
+  let sqLines = [...sq.values()].map((o) => ({ ...o, sched: round2(o.sched), qap: round2(o.qap), schedBase: round2(o.schedBase), qapBase: round2(o.qapBase), diff: round2(o.sched - o.qap), date: o.txns[0] ? o.txns[0].date : "", ref: o.txns.map((t) => t.row.invNo || t.row.cvNo).filter(Boolean).join(", ") }))
+    .filter((o) => Math.abs(o.diff) >= 0.005 || Math.abs(o.schedBase - o.qapBase) >= 0.005 || o.rowTinMismatch);
+  sqLines.forEach((o) => {
+    o.reason = o.rowTinMismatch ? 5 : o.qap === 0 && o.qapBase === 0 ? 1 : o.sched === 0 && o.schedBase === 0 ? 2 : 3;
+  });
+  // Pair a schedule-only line with a QAP-only line: same TIN + amount → ATC differs; same name + ATC → TIN / payee mismatch.
+  const only1 = sqLines.filter((o) => o.reason === 1), only2 = sqLines.filter((o) => o.reason === 2);
+  only1.forEach((a) => {
+    const b = only2.find((x) => x.reason === 2 && ewtTinKey(x.tin) && ewtTinKey(x.tin) === ewtTinKey(a.tin) && Math.abs(x.qap - a.sched) < 0.01);
+    if (b) { a.reason = 4; b.reason = 4; return; }
+    const c = only2.find((x) => x.reason === 2 && atcKey(x.atc) === atcKey(a.atc) && String(x.name || "").trim().toLowerCase() === String(a.name || "").trim().toLowerCase());
+    if (c) { a.reason = 5; c.reason = 5; }
+  });
+  sqLines = sqLines.sort((a, b) => a.reason - b.reason || String(a.name).localeCompare(String(b.name)));
+
+  // ---- Schedule vs GL lines (per transaction) ----
+  const sg = new Map();
+  sched.forEach((x) => {
+    const o = sg.get(x.key) || { key: x.key, date: x.date, source: x.source === "purchases" ? "Purchase Journal" : "Cash Disbursements", ref: x.row.invNo || x.row.cvNo, name: x.name, tin: x.tin, atc: x.atc, rate: x.rate, base: 0, sched: 0, gl: 0, journalKey: x.source, rowId: x.row.id };
+    o.sched += x.ewt; o.base += x.taxBase; sg.set(x.key, o);
+  });
+  glMap.forEach((g, k) => {
+    const o = sg.get(k) || { key: k, date: g.date, source: g.source, ref: g.ref, name: g.party || g.desc, tin: "", atc: g.atc, rate: 0, base: 0, sched: 0, gl: 0, journalKey: g.journalKey, rowId: g.rowId };
+    o.gl += g.gl; sg.set(k, o);
+  });
+  const sgLines = [...sg.values()].map((o) => ({ ...o, sched: round2(o.sched), gl: round2(o.gl), diff: round2(o.sched - o.gl) }))
+    .filter((o) => Math.abs(o.diff) >= 0.005)
+    .map((o) => ({ ...o, reason: o.sched === 0 ? (o.journalKey === "generaljournal" ? 1 : 2) : o.gl === 0 ? (outsideKeys.has(o.key) ? 4 : 3) : 5 }))
+    .sort((a, b) => a.reason - b.reason || (parseAppDate(a.date) || 0) - (parseAppDate(b.date) || 0));
+
+  const diffQap = round2(schedCovEwt - qapEwt), diffGl = round2(schedEwt - glEwt);
+  return {
+    ...per, accts, missingQ, coveredMonths, schedEwt, schedBase, schedCovEwt, schedCovBase, qapEwt, qapBase, glEwt, remitted: round2(remitted),
+    diffQap, diffQapBase: round2(schedCovBase - qapBase), diffGl, atcList, sqLines, sgLines,
+    qapAvailable: coveredMonths.length > 0,
+    ties: Math.abs(diffGl) < 0.01 && (coveredMonths.length === 0 || Math.abs(diffQap) < 0.01),
+    snapshotInfo: quartersIn.map((q) => ({ q, snap: snaps[`${year}-Q${q + 1}`] })),
+  };
+}
+function groupLines(lines, labels) {
+  return Object.keys(labels).map(Number).map((r) => {
+    const ls = lines.filter((l) => l.reason === r);
+    return ls.length ? { reason: r, label: labels[r], lines: ls, subtotal: round2(ls.reduce((a, l) => a + l.diff, 0)) } : null;
+  }).filter(Boolean);
+}
+
+async function exportEwtReconExcel(data, rc, monthly, quarterly) {
+  const wb = await newWorkbook();
+  const c = data.company || {};
+  const plabel = rc.key === "Y" ? `Full year ${rc.label}` : rc.label;
+  const sum = wb.addWorksheet("Summary");
+  writeBlock(sum, [
+    { cells: [c.registeredName || c.name || "Client"], bold: true },
+    { cells: [`TIN: ${c.tin || "—"}`] },
+    { cells: [`EWT reconciliation — ${plabel}`] },
+    { cells: [`Generated ${new Date().toLocaleString("en-US")} by ${currentUserLabel()}`] },
+    { cells: [] },
+    { cells: ["", "Schedule", "QAP", "General Ledger", "Sched − QAP", "Sched − GL"], bold: true, fill: "gray" },
+    { cells: ["Income payments", rc.schedBase, rc.qapAvailable ? rc.qapBase : "Not generated", "n/a", rc.qapAvailable ? rc.diffQapBase : "", "n/a"] },
+    { cells: ["Tax withheld", rc.schedEwt, rc.qapAvailable ? rc.qapEwt : "Not generated", rc.glEwt, rc.qapAvailable ? rc.diffQap : "", rc.diffGl] },
+    { cells: [] },
+    { cells: ["Remitted per GL in period", rc.remitted] },
+    { cells: ["Withheld per Schedule", rc.schedEwt] },
+    { cells: ["Unremitted", round2(rc.schedEwt - rc.remitted)] },
+    ...(rc.missingQ.length ? [{ cells: [`QAP not generated for ${rc.missingQ.map((q) => "Q" + (q + 1)).join(", ")} — excluded from the QAP comparison.`] }] : []),
+  ]);
+  sum.getColumn(1).width = 34; [2, 3, 4, 5, 6].forEach((i) => { sum.getColumn(i).width = 18; });
+
+  addReportSheet(wb, "Per ATC", {
+    headerLines: [c.registeredName || c.name || "Client", `Summary per ATC — ${plabel}`],
+    columns: [{ header: "ATC", type: "text" }, { header: "Nature of income payment", type: "text" }, { header: "Rate", type: "text" }, { header: "No. of payees", type: "text" },
+      { header: "Income payments", type: "num" }, { header: "Tax withheld – Schedule", type: "num" }, { header: "Tax withheld – QAP", type: "num" }, { header: "Diff (Sched − QAP)", type: "num" },
+      { header: "Tax withheld – GL", type: "num" }, { header: "Diff (Sched − GL)", type: "num" }],
+    labelCol: 3,
+    groups: [{ rows: rc.atcList.map((a) => [a.atc, a.desc, a.rate != null ? `${round2(a.rate * 100)}%` : "", String(a.payees || ""), a.base, a.sched, a.qap, a.diffQap, a.gl, a.diffGl]) }],
+    grandTotalLabel: "Total",
+  });
+  if (rc.key === "Y" || rc.key[0] === "Q") {
+    const qs = [...new Set(rc.months.map((m) => Math.floor(m / 3)))];
+    addReportSheet(wb, "Monthly breakdown", {
+      headerLines: [c.registeredName || c.name || "Client", `Monthly breakdown — ${plabel}`],
+      columns: [{ header: "Month", type: "text" }, { header: "Schedule", type: "num" }, { header: "QAP", type: "num" }, { header: "GL", type: "num" }, { header: "Sched − QAP", type: "num" }, { header: "Sched − GL", type: "num" }],
+      labelCol: 0,
+      groups: qs.map((q) => ({ subtotalLabel: `Q${q + 1} subtotal`, rows: [0, 1, 2].map((k) => monthly[q * 3 + k]).map((t) => [MONTHS[t.months[0]], t.schedEwt, t.qapAvailable ? t.qapEwt : null, t.glEwt, t.qapAvailable ? t.diffQap : null, t.diffGl]) })),
+      grandTotalLabel: "Total",
+    });
+  }
+  const sqCols = [{ header: "Date", type: "date" }, { header: "Ref No.", type: "text" }, { header: "Payee", type: "text" }, { header: "TIN", type: "text" }, { header: "ATC", type: "text" },
+    { header: "Tax withheld – Schedule", type: "num" }, { header: "QAP", type: "num" }, { header: "Difference", type: "num" }, { header: "Reason", type: "text" }];
+  addReportSheet(wb, "Sched vs QAP", {
+    headerLines: [c.registeredName || c.name || "Client", `Schedule vs QAP — ${plabel}`], columns: sqCols, labelCol: 4,
+    groups: groupLines(rc.sqLines, EWT_SQ_REASONS).map((g) => ({ title: g.label, subtotalLabel: `Subtotal — ${g.label}`, rows: g.lines.map((l) => [l.date, l.ref, l.name, l.tin, l.atc, l.sched, l.qap, l.diff, g.label]) })),
+    grandTotalLabel: "Total difference", emptyMessage: rc.qapAvailable ? "No differences for this period" : "QAP not generated for this period",
+  });
+  const sgCols = [{ header: "Date", type: "date" }, { header: "Source", type: "text" }, { header: "Ref No.", type: "text" }, { header: "Payee", type: "text" }, { header: "TIN", type: "text" }, { header: "ATC", type: "text" },
+    { header: "Income payment", type: "num" }, { header: "Tax withheld", type: "num" }, { header: "GL amount", type: "num" }, { header: "Difference", type: "num" }, { header: "Reason", type: "text" }];
+  addReportSheet(wb, "Sched vs GL", {
+    headerLines: [c.registeredName || c.name || "Client", `Schedule vs General Ledger — ${plabel}`], columns: sgCols, labelCol: 5,
+    groups: groupLines(rc.sgLines, EWT_SG_REASONS).map((g) => ({ title: g.label, subtotalLabel: `Subtotal — ${g.label}`, rows: g.lines.map((l) => [l.date, l.source, l.ref, l.name, l.tin, l.atc, l.base || null, l.sched || null, l.gl || null, l.diff, g.label]) })),
+    grandTotalLabel: "Total difference", emptyMessage: "No differences for this period",
+  });
+  await downloadWorkbook(wb, safeFilename(`${c.name || c.registeredName || "Client"} - EWT Reconciliation - ${plabel}`) + ".xlsx");
+}
+
+function EwtRecon({ data, setData, postings, year, periodKey, setPeriodKey, onNavigate }) {
+  const lock = React.useContext(LockPeriodContext);
+  const rc = useMemo(() => computeEwtRecon(data, postings, year, periodKey), [data, postings, year, periodKey]);
+  const monthly = useMemo(() => MONTHS.map((_, m) => computeEwtRecon(data, postings, year, "M" + m)), [data, postings, year]);
+  const quarterly = useMemo(() => [0, 1, 2, 3].map((q) => computeEwtRecon(data, postings, year, "Q" + q)), [data, postings, year]);
+  const [atcFilter, setAtcFilter] = useState("");
+  useEffect(() => { setAtcFilter(""); }, [periodKey, year]);
+  const [tab, setTab] = useState("gl");
+  const [drillOpen, setDrillOpen] = useState(false);
+  const drillRef = useRef(null);
+  const [focus, setFocus] = useState(0);
+  useEffect(() => { if (focus && drillRef.current) drillRef.current.scrollIntoView({ behavior: "smooth", block: "start" }); }, [focus]);
+  const [showMonthly, setShowMonthly] = useState(null);
+  const monthlyOpen = showMonthly == null ? (periodKey === "Y" || periodKey[0] === "Q") && !rc.ties : showMonthly;
+  const [sel, setSel] = useState(() => new Set());
+  useEffect(() => { setSel(new Set()); }, [periodKey, year, tab]);
+  const [modal, setModal] = useState(null);
+  const [toast, setToast] = useState(null);
+  const pending = useRef(null);
+  useEffect(() => {
+    const p = pending.current; if (!p) return; pending.current = null;
+    const r2 = computeEwtRecon(data, postings, year, p.periodKey);
+    const a = p.atc ? r2.atcList.find((x) => x.atc === p.atc) : null;
+    const left = p.tab === "qap" ? (a ? a.diffQap : r2.diffQap) : (a ? a.diffGl : r2.diffGl);
+    setToast(`${p.verb} — ${r2.label}${p.atc ? " " + p.atc : ""} difference now ${fmtParen(left)}`);
+    setTimeout(() => setToast(null), 6000);
+  }, [data, postings, year]); // eslint-disable-line react-hooks/exhaustive-deps
+  const afterSave = (verb, atc) => { pending.current = { verb, atc: atc || atcFilter, periodKey, tab }; };
+
+  const ewtAcct = rc.accts[0] || "2300";
+  const endMDY = `${pad2(rc.end.getMonth() + 1)}/${pad2(rc.end.getDate())}/${rc.end.getFullYear()}`;
+  const periodLocked = isDateLocked(endMDY, lock);
+  const lockTip = lock ? `The books are locked through ${lockLabel(lock)} — move the lock period in Settings to make changes.` : "";
+  const lineLocked = (l) => periodLocked || (l.date && isDateLocked(l.date, lock));
+  const closing = (diff) => ({ account: ewtAcct, debit: diff < 0 ? round2(-diff) : 0, credit: diff > 0 ? round2(diff) : 0 });
+  const openAdjusting = (items) => {
+    const atcs = [...new Set(items.map((l) => l.atc).filter(Boolean))].join(", ");
+    setModal({ kind: "gj", title: "Create adjusting entry", submitLabel: "Post adjusting entry",
+      initial: { date: endMDY, particulars: `EWT reconciliation adjustment – ${rc.label}${atcs ? " – " + atcs : ""} – ref ${items.map((l) => l.ref || l.source).filter(Boolean).join(", ")}`,
+        lines: [...items.map((l) => closing(l.diff)), { account: "", debit: 0, credit: 0 }] },
+      onSubmit: (jv) => { setData((d) => ({ ...d, generalJournal: [...d.generalJournal, jv] })); afterSave("Adjustment posted", items.length === 1 ? items[0].atc : ""); setModal(null); setSel(new Set()); } });
+  };
+  const SRC = { purchases: ["purchases", "invNo", "supplier"], disbursements: ["disbursements", "cvNo", "vendor"] };
+  const openTxn = (journalKey, rowId) => {
+    if (journalKey === "generaljournal") {
+      const jv = data.generalJournal.find((x) => x.id === rowId); if (!jv) return;
+      setModal({ kind: "gj", title: `Edit ${jv.jvNo || "Journal Voucher"}`, submitLabel: "Save changes", initial: jv,
+        onSubmit: (nv) => { setData((d) => ({ ...d, generalJournal: d.generalJournal.map((x) => (x.id === jv.id ? { ...x, ...nv, id: x.id } : x)) })); afterSave("Entry saved"); setModal(null); } });
+      return;
+    }
+    const cfg = SRC[journalKey]; if (!cfg) return;
+    const row = (data[cfg[0]] || []).find((r) => r.id === rowId); if (!row) return;
+    if (row.importationId) { onNavigate && onNavigate("importation"); return; }
+    setModal({ kind: journalKey, rows: findEntryGroup(data[cfg[0]], row, cfg[1], cfg[2]) });
+  };
+  const reverse = (l) => {
+    const jv = data.generalJournal.find((x) => x.id === l.rowId); if (!jv) return;
+    setModal({ kind: "confirm", title: `Reverse ${jv.jvNo || "entry"}`, confirmLabel: "Create reversing entry",
+      message: `Create a General Journal entry dated ${jv.date} that reverses ${jv.jvNo || "this entry"} (debits and credits swapped)?`,
+      onConfirm: () => {
+        setData((d) => ({ ...d, generalJournal: [...d.generalJournal, { id: uid(), jvNo: suggestNextJvNo(d.generalJournal, jv.date), date: jv.date,
+          particulars: `Reversal of ${jv.jvNo || "entry"} – ${jv.particulars || ""}`.trim(),
+          lines: (jv.lines || []).map((x) => ({ id: uid(), account: x.account, debit: num(x.credit), credit: num(x.debit) })) }] }));
+        afterSave("Reversing entry posted"); setModal(null);
+      } });
+  };
+  const regenerate = (quarters) => {
+    const qs = quarters.length ? quarters : [];
+    const filed = qs.some((q) => (data.qapSnapshots || {})[`${year}-Q${q + 1}`]);
+    const go = () => { qs.forEach((q) => saveQapSnapshot(setData, data, q + 1, year)); afterSave("QAP regenerated"); setModal(null); };
+    if (!filed) { go(); return; }
+    setModal({ kind: "confirm", title: "Regenerate QAP", confirmLabel: "Regenerate",
+      message: `This replaces the stored QAP for ${qs.map((q) => `Q${q + 1}`).join(", ")} ${year}. If the QAP has already been filed, you'll need to file an amended 1601-EQ/QAP.`, onConfirm: go });
+  };
+  const findTxn = (l) => {
+    const q = Math.floor(rc.months[0] / 3);
+    const start = new Date(year, q * 3, 1), end = monthEnd(year, q * 3 + 2);
+    const hits = [];
+    [["purchases", "invNo", "supplier", "Purchase Journal"], ["disbursements", "cvNo", "vendor", "Cash Disbursements"], ["receipts", "orNo", "from", "Cash Receipts"]].forEach(([k, ref, party, label]) => {
+      (data[k] || []).forEach((r) => {
+        if (!inRange(r.date, start, end)) return;
+        const amt = num(r.ewt || r.cwt);
+        const tinHit = ewtTinKey(l.tin) && ewtTinKey(r.tin) === ewtTinKey(l.tin);
+        if (tinHit || Math.abs(amt - l.qap) < 0.01) hits.push({ journalKey: k, rowId: r.id, label, ref: r[ref], party: r[party], date: r.date, amt, atc: r.atc || "" });
+      });
+    });
+    setModal({ kind: "find", line: l, hits });
+  };
+  const editPayee = () => setModal({ kind: "confirm", title: "Edit payee", confirmLabel: "Open Suppliers Master",
+    message: "Changing the payee's TIN in the Suppliers Master affects all of that payee's transactions and their QAP lines.", onConfirm: () => { setModal(null); onNavigate && onNavigate("suppliers"); } });
+
+  const quarterOfPeriod = [...new Set(rc.months.map((m) => Math.floor(m / 3)))];
+  const B = (l, label, fn, tip) => <button key={label} className="io-btn vt-act" disabled={lineLocked(l) && label !== "Regenerate QAP for the quarter" && label !== "Find transaction"} title={lineLocked(l) ? lockTip : tip} onClick={() => fn(l)}>{label}</button>;
+  const sqActions = (l) => {
+    const acts = [];
+    if (l.reason === 2) acts.push(B(l, "Find transaction", findTxn));
+    else (l.txns || []).slice(0, 3).forEach((t, i) => acts.push(<button key={"e" + i} className="io-btn vt-act" disabled={lineLocked(t)} title={lineLocked(t) ? lockTip : undefined} onClick={() => openTxn(t.source, t.row.id)}>Edit {t.row.invNo || t.row.cvNo || "transaction"}</button>));
+    if (l.reason === 5) acts.push(B(l, "Edit payee", editPayee, "Affects all of the payee's transactions"));
+    acts.push(B(l, "Regenerate QAP for the quarter", () => regenerate(quarterOfPeriod)));
+    return acts;
+  };
+  const sgActions = (l) => {
+    const acts = [];
+    if (l.reason === 1) acts.push(B(l, "Edit entry", () => openTxn("generaljournal", l.rowId)), B(l, "Reverse", reverse));
+    else if (l.reason === 2) acts.push(B(l, "Edit entry", () => openTxn(l.journalKey, l.rowId)));
+    else acts.push(B(l, "Edit transaction", () => openTxn(l.journalKey, l.rowId)));
+    acts.push(B(l, "Create adjusting entry", (x) => openAdjusting([x])));
+    return acts;
+  };
+
+  const filt = (lines) => (atcFilter ? lines.filter((l) => (l.atc ? atcKey(l.atc) : EWT_NO_ATC) === atcFilter) : lines);
+  const sqShown = filt(rc.sqLines), sgShown = filt(rc.sgLines);
+  const D = (v) => (v == null ? <span className="vt-zero" title="QAP not generated">—</span> : Math.abs(v) >= 0.01 ? <span className="vt-diff"><AlertTriangle size={11} /> {fmtParen(v)}</span> : <span className="vt-zero">0.00</span>);
+  const goPeriod = (k, open) => { setPeriodKey(k); if (open) { setDrillOpen(true); setFocus((n) => n + 1); } };
+  const openDrill = (atc) => { if (atc !== undefined) setAtcFilter(atc); setDrillOpen(true); setFocus((n) => n + 1); };
+  const [exporting, setExporting] = useState(false);
+  const runExport = async () => { setExporting(true); await nextFrame(); try { await exportEwtReconExcel(data, rc, monthly, quarterly); } catch (e) { console.error(e); setToast("Couldn't generate the Excel file."); } setExporting(false); };
+
+  const totals = rc.atcList.reduce((a, r) => ({ payees: a.payees, base: a.base + r.base, sched: a.sched + r.sched, qap: a.qap + r.qap, gl: a.gl + r.gl, dq: a.dq + r.diffQap, dg: a.dg + r.diffGl }), { base: 0, sched: 0, qap: 0, gl: 0, dq: 0, dg: 0 });
+  const mRow = (t, label, k, cls) => (
+    <tr key={k} className={cls + (!t.ties ? " bad" : "") + (periodKey === k ? " current" : "")} onClick={() => goPeriod(k, !t.ties)}>
+      <td>{label}</td><td className="num">{fmtPlain(t.schedEwt)}</td><td className="num">{t.qapAvailable ? fmtPlain(t.qapEwt) : <span className="vt-zero" title="QAP not generated">Not generated</span>}</td>
+      <td className="num">{fmtPlain(t.glEwt)}</td><td className="num">{D(t.qapAvailable ? t.diffQap : null)}</td><td className="num">{D(t.diffGl)}</td>
+      <td>{!t.ties && <button className="io-btn vt-view" onClick={(e) => { e.stopPropagation(); goPeriod(k, true); }}>View transactions with difference</button>}</td>
+    </tr>
+  );
+  const notGenerated = rc.missingQ.length > 0;
+
+  return (
+    <>
+      <div className="ewt-summary ewt-summary-wide">
         <div className="ewt-summary-head">
-          <h3>Summary per ATC — {year}</h3>
-          {Math.abs(summaryDiff) < 0.01
-            ? <span className="td-tag reclass"><Check size={11} /> Reconciled with the TOTAL row</span>
-            : <span className="td-tag ewt-tag-warn">Differs from the TOTAL row by {fmtParen(summaryDiff)}</span>}
+          <h3>Summary per ATC — {rc.key === "Y" ? `Full year ${year}` : rc.label}</h3>
+          <div className="io-toolbar"><button className="io-btn" onClick={runExport} disabled={exporting}>{exporting ? <Loader2 size={13} className="spin" /> : <FileDown size={13} />} Export to Excel</button></div>
         </div>
         <div className="table-scroll">
-          <table className="ledger-table report-table ewt-summary-table">
-            <thead><tr><th>ATC</th><th>Description</th><th>EWT Group</th><th className="num-head">Tax Base</th><th className="num-head">EWT</th></tr></thead>
+          <table className="ledger-table report-table ewt-summary-table ewt-atc-table">
+            <thead><tr><th>ATC</th><th>Nature of income payment</th><th className="num-head">Rate</th><th className="num-head">Payees</th><th className="num-head">Income payments</th>
+              <th className="num-head">Withheld – Schedule</th><th className="num-head">Withheld – QAP</th><th className="num-head">Sched − QAP</th><th className="num-head">Withheld – GL</th><th className="num-head">Sched − GL</th></tr></thead>
             <tbody>
-              {sched.summary.map((a) => (
-                <tr key={a.code}><td>{a.code}</td><td className="ewt-desc">{a.desc || "—"}</td><td>{a.group}</td>
-                  <td className="num">{fmtAcct(a.taxBase)}</td><td className="num">{fmtAcct(a.ewt)}</td></tr>
+              {rc.atcList.length === 0 && <tr><td colSpan={10} className="empty-row">No EWT in this period.</td></tr>}
+              {rc.atcList.map((a) => (
+                <tr key={a.atc} className={"ewt-atc-row" + (atcFilter === a.atc ? " current" : "")} onClick={() => openDrill(a.atc === atcFilter ? "" : a.atc)} title="Show this ATC's transactions with difference">
+                  <td>{a.atc}</td><td className="ewt-desc">{a.desc || "—"}</td>
+                  <td className="num">{a.rate != null ? `${round2(a.rate * 100)}%` : "—"}{a.rateFlag && <span className="vt-diff" title={`Income payments × rate = ${fmtPlain(a.rateExpected)}; withheld ${fmtPlain(a.sched)}`}> <AlertTriangle size={11} /> rate</span>}</td>
+                  <td className="num">{a.payees || "—"}</td><td className="num">{fmtPlain(a.base)}</td><td className="num">{fmtPlain(a.sched)}</td>
+                  <td className="num">{rc.qapAvailable ? fmtPlain(a.qap) : "—"}</td><td className="num">{D(rc.qapAvailable ? a.diffQap : null)}</td>
+                  <td className="num">{fmtPlain(a.gl)}</td><td className="num">{D(a.diffGl)}</td>
+                </tr>
               ))}
             </tbody>
-            <tfoot><tr><td colSpan={3} className="totals-label">TOTAL</td><td className="num">{fmtAcct(sched.summaryTotal.taxBase)}</td><td className="num">{fmtAcct(sched.summaryTotal.ewt)}</td></tr></tfoot>
+            <tfoot><tr><td colSpan={4} className="totals-label">Total</td><td className="num">{fmtPlain(totals.base)}</td><td className="num">{fmtPlain(totals.sched)}</td>
+              <td className="num">{rc.qapAvailable ? fmtPlain(totals.qap) : "—"}</td><td className="num">{rc.qapAvailable ? fmtParen(totals.dq) : "—"}</td><td className="num">{fmtPlain(totals.gl)}</td><td className="num">{fmtParen(totals.dg)}</td></tr></tfoot>
           </table>
         </div>
       </div>
 
-      <div className={"vs-check " + (reconciled ? "ok" : "warn")}>
-        <div className="vs-check-head">{reconciled ? <><Check size={14} /> Reconciled with the QAP and the General Ledger</> : <><Info size={14} /> Doesn't tie out</>}</div>
-        <div className="vs-check-grid">
-          <span></span><span className="vs-check-col">Schedule EWT</span><span className="vs-check-col">Compared to</span><span className="vs-check-col">Difference</span>
-          <span>QAP {year} (Purchase Journal + Cash Disbursements)</span><span className="num">{fmtPlain(schedEwt)}</span><span className="num">{fmtPlain(check.qap)}</span><span className="num">{fmtParen(qapDiff)}</span>
-          <span>Credits posted to 2300 (EWT withheld)</span><span className="num">{fmtPlain(schedEwt)}</span><span className="num">{fmtPlain(check.gl)}</span><span className="num">{fmtParen(glDiff)}</span>
+      <div className={"vs-check " + (rc.ties ? "ok" : "warn")}>
+        <div className="vs-check-head vt-head">
+          <span className="vt-title">{rc.ties ? <><Check size={14} /> Ties to the QAP and General Ledger</> : <><Info size={14} /> Doesn't tie</>} — {rc.key === "Y" ? `Full year ${year}` : rc.label}</span>
+          <span className="ewt-snapinfo">{rc.snapshotInfo.map(({ q, snap }) => snap
+            ? <span key={q}>Q{q + 1}: QAP as generated on {new Date(snap.generatedAt).toLocaleDateString("en-US")}</span>
+            : <span key={q}>Q{q + 1}: Not generated <button className="vs-link" onClick={() => saveQapSnapshot(setData, data, q + 1, year)}>Generate QAP</button></span>)}</span>
         </div>
-        {!reconciled && (
-          <div className="vs-check-causes">
-            Likely causes: manual General Journal credits to 2300; purchases with EWT but no ATC (they post to 2300 but aren't on the QAP or this schedule); or entries dated outside {year}.
+        <div className="vs-check-grid ewt-grid">
+          <span></span><span className="vs-check-col">Schedule</span><span className="vs-check-col">QAP</span><span className="vs-check-col">General Ledger</span><span className="vs-check-col">Sched − QAP</span><span className="vs-check-col">Sched − GL</span>
+          <span>Income payments</span><span className="num">{fmtPlain(rc.schedBase)}</span><span className="num">{rc.qapAvailable ? fmtPlain(rc.qapBase) : "Not generated"}</span><span className="num">n/a</span><span className="num">{rc.qapAvailable ? fmtParen(rc.diffQapBase) : "—"}</span><span className="num">n/a</span>
+          <span>Tax withheld</span><span className="num">{fmtPlain(rc.schedEwt)}</span><span className="num">{rc.qapAvailable ? fmtPlain(rc.qapEwt) : "Not generated"}</span><span className="num">{fmtPlain(rc.glEwt)}</span><span className="num">{rc.qapAvailable ? fmtParen(rc.diffQap) : "—"}</span><span className="num">{fmtParen(rc.diffGl)}</span>
+        </div>
+        {notGenerated && rc.qapAvailable && <div className="vs-check-causes">QAP not generated for {rc.missingQ.map((q) => "Q" + (q + 1)).join(", ")} — those months are left out of the Sched − QAP comparison.</div>}
+        <div className="ewt-remit">Remitted per GL in period: <strong>{fmtPlain(rc.remitted)}</strong> · Withheld per Schedule: <strong>{fmtPlain(rc.schedEwt)}</strong> · Unremitted: <strong>{fmtParen(round2(rc.schedEwt - rc.remitted))}</strong>
+          <span className="vt-sub"> (EWT Payable: {rc.accts.join(", ")}; BIR remittances excluded from the GL figure)</span></div>
+        {!rc.ties && <div className="io-toolbar" style={{ marginTop: 8 }}><button className="io-btn accent" onClick={() => openDrill()}>View transactions with difference</button></div>}
+
+        {(periodKey === "Y" || periodKey[0] === "Q") && (
+          <div className="vt-monthly">
+            <button className="vt-toggle" onClick={() => setShowMonthly(!monthlyOpen)}><ChevronDown size={14} className={monthlyOpen ? "" : "vt-rot"} /> Monthly breakdown</button>
+            {monthlyOpen && (
+              <div className="table-scroll vt-mscroll">
+                <table className="ledger-table vt-mtable">
+                  <thead><tr><th>Month</th><th className="num-head">Schedule</th><th className="num-head">QAP</th><th className="num-head">GL</th><th className="num-head">Sched − QAP</th><th className="num-head">Sched − GL</th><th></th></tr></thead>
+                  <tbody>
+                    {[0, 1, 2, 3].filter((q) => periodKey === "Y" || periodKey === "Q" + q).flatMap((q) => [
+                      ...[0, 1, 2].map((k) => mRow(monthly[q * 3 + k], MONTHS[q * 3 + k], "M" + (q * 3 + k), "vt-mrow")),
+                      mRow(quarterly[q], `Q${q + 1} subtotal`, "Q" + q, "vt-qrow"),
+                    ])}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
+
+        {drillOpen && (
+          <div className="vt-drill" ref={drillRef}>
+            <div className="vt-drill-head">
+              <h4>Transactions with difference — {rc.key === "Y" ? `Full year ${year}` : rc.label}{atcFilter ? ` · ${atcFilter}` : ""}</h4>
+              <div className="io-toolbar">
+                {atcFilter && <button className="io-btn" onClick={() => setAtcFilter("")}>All ATCs</button>}
+                <button className="io-btn" onClick={runExport} disabled={exporting}>{exporting ? <Loader2 size={13} className="spin" /> : <FileDown size={13} />} Export to Excel</button>
+                <button className="io-btn" onClick={() => setDrillOpen(false)}>Close</button>
+              </div>
+            </div>
+            <div className="ewt-tabs">
+              <button className={"ewt-tab" + (tab === "gl" ? " active" : "")} onClick={() => setTab("gl")}>Schedule vs GL ({fmtParen(rc.diffGl)})</button>
+              <button className={"ewt-tab" + (tab === "qap" ? " active" : "")} onClick={() => setTab("qap")}>Schedule vs QAP ({rc.qapAvailable ? fmtParen(rc.diffQap) : "not generated"})</button>
+            </div>
+            {tab === "gl" && sel.size > 0 && (
+              <div className="selection-bar">{sel.size} selected
+                <div className="selection-actions"><button className="io-btn accent" onClick={() => openAdjusting(sgShown.filter((l) => sel.has(l.key)))}>Create one adjusting entry for selected</button></div>
+                <button className="io-btn" onClick={() => setSel(new Set())}>Clear</button>
+              </div>
+            )}
+            {tab === "gl" ? (
+              <EwtLineTable groups={groupLines(sgShown, EWT_SG_REASONS)} total={atcFilter ? null : rc.diffGl} sel={sel} setSel={setSel} lineLocked={lineLocked}
+                cols={["Date", "Source", "Ref No.", "Payee", "TIN", "ATC", "Income payment", "Rate", "Tax withheld", "GL amount", "Difference"]}
+                cells={(l) => [l.date, l.source, l.ref || "—", l.name || "—", l.tin || "—", l.atc || "—", l.base ? fmtPlain(l.base) : "—", l.rate ? `${round2(l.rate * 100)}%` : "—", fmtPlain(l.sched), fmtPlain(l.gl), fmtParen(l.diff)]}
+                actions={sgActions} />
+            ) : !rc.qapAvailable ? (
+              <div className="vt-empty">The QAP hasn't been generated for this period. <button className="vs-link" onClick={() => regenerate(quarterOfPeriod)}>Generate QAP</button></div>
+            ) : (
+              <EwtLineTable groups={groupLines(sqShown, EWT_SQ_REASONS)} total={atcFilter ? null : rc.diffQap}
+                cols={["Date", "Ref No.", "Payee", "TIN", "ATC", "Income payment", "Tax withheld", "QAP amount", "Difference"]}
+                cells={(l) => [l.date || "—", l.ref || "—", l.name || "—", l.tin ? reliefFormatTIN(String(l.tin).replace(/\D/g, "")) : "—", l.atc, fmtPlain(l.schedBase), fmtPlain(l.sched), fmtPlain(l.qap), fmtParen(l.diff)]}
+                actions={sqActions} />
+            )}
+          </div>
+        )}
+      </div>
+
+      {modal && modal.kind === "gj" && <JournalVoucherModal data={data} initial={modal.initial} title={modal.title} submitLabel={modal.submitLabel} onCancel={() => setModal(null)} onSubmit={modal.onSubmit} />}
+      {modal && modal.kind === "confirm" && <ConfirmModal title={modal.title} message={modal.message} confirmLabel={modal.confirmLabel} onCancel={() => setModal(null)} onConfirm={modal.onConfirm} />}
+      {modal && modal.kind === "purchases" && <PurchaseEntryModal data={data} setData={setData} initialRows={modal.rows} onCancel={() => setModal(null)}
+        onSubmit={(rows) => { setData((d) => ({ ...d, purchases: replaceEntryRows(d.purchases, modal.rows.map((r) => r.id), rows) })); afterSave("Transaction saved"); setModal(null); }} />}
+      {modal && modal.kind === "disbursements" && <DisbEntryModal data={data} setData={setData} initialRows={modal.rows} onCancel={() => setModal(null)}
+        onSubmit={(rows) => { setData((d) => ({ ...d, disbursements: replaceEntryRows(d.disbursements, modal.rows.map((r) => r.id), rows) })); afterSave("Transaction saved"); setModal(null); }} />}
+      {modal && modal.kind === "find" && (
+        <EntryModalShell title={`Find transaction — ${modal.line.name || modal.line.tin}`} submitLabel="Close" onCancel={() => setModal(null)} onSubmit={() => setModal(null)}>
+          <div className="modal-lines">
+            {modal.hits.length === 0 ? <p className="rc-note">No transaction in the quarter matches this TIN or amount ({fmtPlain(modal.line.qap)}).</p> : (
+              <table className="ledger-table"><thead><tr><th>Date</th><th>Journal</th><th>Ref</th><th>Party</th><th>ATC</th><th className="num-head">EWT</th><th></th></tr></thead>
+                <tbody>{modal.hits.map((h) => <tr key={h.journalKey + h.rowId}><td>{h.date}</td><td>{h.label}</td><td>{h.ref}</td><td>{h.party}</td><td>{h.atc || "—"}</td><td className="num">{fmtPlain(h.amt)}</td>
+                  <td>{SRC[h.journalKey] && <button className="io-btn vt-act" onClick={() => openTxn(h.journalKey, h.rowId)}>Open</button>}</td></tr>)}</tbody></table>
+            )}
+          </div>
+        </EntryModalShell>
+      )}
+      {toast && <div className="vt-toast" role="status"><Check size={15} /><span>{toast}</span><button className="modal-close" onClick={() => setToast(null)}><X size={14} /></button></div>}
+    </>
+  );
+}
+
+function EwtLineTable({ groups, total, cols, cells, actions, sel, setSel, lineLocked }) {
+  const toggle = (k) => setSel((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  const unexplained = total == null ? 0 : round2(total - groups.reduce((a, g) => a + g.subtotal, 0));
+  if (!groups.length && Math.abs(unexplained) < 0.01) return <div className="vt-empty">No differences.</div>;
+  const n = cols.length + (sel ? 2 : 1);
+  return (
+    <div className="table-scroll">
+      <table className="ledger-table vt-lines">
+        <thead><tr>{sel && <th style={{ width: 28 }}></th>}{cols.map((c) => <th key={c} className={/amount|withheld|payment|Difference|Rate/i.test(c) ? "num-head" : ""}>{c}</th>)}<th>Actions</th></tr></thead>
+        <tbody>
+          {groups.map((g) => (
+            <React.Fragment key={g.reason}>
+              <tr className="vt-reason"><td colSpan={n}>{g.reason}. {g.label}</td></tr>
+              {g.lines.map((l) => (
+                <tr key={l.key} className={sel && sel.has(l.key) ? "row-selected" : ""}>
+                  {sel && <td className="text-center"><input type="checkbox" className="row-check" checked={sel.has(l.key)} disabled={lineLocked(l)} onChange={() => toggle(l.key)} /></td>}
+                  {cells(l).map((v, i) => <td key={i} className={/amount|withheld|payment|Difference|Rate/i.test(cols[i]) ? "num" : ""}><div className="vt-desc" title={String(v)}>{v}</div></td>)}
+                  <td><div className="vt-actions">{actions(l)}</div></td>
+                </tr>
+              ))}
+              <tr className="vt-subtotal"><td colSpan={n - 2}>Subtotal — {g.label}</td><td className="num">{fmtParen(g.subtotal)}</td><td></td></tr>
+            </React.Fragment>
+          ))}
+          {Math.abs(unexplained) >= 0.01 && <tr className="vt-subtotal"><td colSpan={n - 2}>Unexplained</td><td className="num">{fmtParen(unexplained)}</td><td></td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// Company Details → Tax accounts: which liability accounts are EWT Payable.
+function TaxAccountsCard({ data, setData }) {
+  const accts = ewtPayableAccounts(data);
+  const liab = (data.coa || []).filter((a) => a.type === "Liability");
+  const toggle = (code) => setData((d) => {
+    const cur = ewtPayableAccounts(d);
+    const next = cur.includes(code) ? cur.filter((c) => c !== code) : [...cur, code];
+    return { ...d, taxAccounts: { ...(d.taxAccounts || {}), ewtPayable: next.length ? next : ["2300"] } };
+  });
+  return (
+    <div className="form-card imp-settings">
+      <div className="sub-block-title">Tax accounts</div>
+      <p className="rc-note">EWT Payable account(s) the EWT Schedule reconciles to. Pick more than one if your chart splits EWT Payable by type.</p>
+      <div className="tax-acct-list">
+        {liab.map((a) => (
+          <label key={a.code} className="qf-check"><input type="checkbox" checked={accts.includes(a.code)} onChange={() => toggle(a.code)} /> {a.code} · {a.name}</label>
+        ))}
       </div>
     </div>
   );
@@ -10430,7 +10935,7 @@ function consolidateQapPreview(rows, quarter) {
     totalBase: round2(g.base[0] + g.base[1] + g.base[2]), totalEwt: round2(g.ewt[0] + g.ewt[1] + g.ewt[2]) }));
 }
 
-function QAPPage({ data }) {
+function QAPPage({ data, setData }) {
   const [quarter, setQuarter] = useState(1);
   const [year, setYear] = useState(2026);
 
@@ -10450,19 +10955,22 @@ function QAPPage({ data }) {
 
   const onDownload = async () => {
     setDlStatus({ type: "pending", text: "Building ZIP…" });
-    try { await downloadQapZip(groups, filingDetails); setDlStatus({ type: "success", text: `Downloaded ${groups.length} file(s) in a ZIP.` }); }
+    try { await downloadQapZip(groups, filingDetails); if (setData) saveQapSnapshot(setData, data, quarter, year); setDlStatus({ type: "success", text: `Downloaded ${groups.length} file(s) in a ZIP. The EWT Schedule now reconciles against this QAP.` }); }
     catch (e) { setDlStatus({ type: "error", text: "Couldn't build the ZIP — check your connection and try again." }); }
     setTimeout(() => setDlStatus(null), 5000);
   };
+  // Generating the QAP (DAT, Excel or PDF) stores a snapshot the EWT Schedule reconciles against.
   const reportExport = useReportExport(
-    () => downloadQapPdfReport(data, allRows, quarter, year),
-    () => downloadQapExcelReport(data, allRows, quarter, year)
+    async () => { await downloadQapPdfReport(data, allRows, quarter, year); if (setData) saveQapSnapshot(setData, data, quarter, year); },
+    async () => { await downloadQapExcelReport(data, allRows, quarter, year); if (setData) saveQapSnapshot(setData, data, quarter, year); }
   );
+  const snap = (data.qapSnapshots || {})[`${year}-Q${quarter}`];
 
   return (
     <div>
       <SectionHeader icon={FileText} title="QAP" subtitle="Quarterly Alphalist of Payees (BIR Form 1601-EQ attachment) — auto-sourced from ATC-tagged Purchase Journal and Cash Disbursements entries. Cash Receipts CWT (tax withheld from the company) goes to the SAWT, not here." />
       <ReliefCompanyWarning filingDetails={filingDetails} needAddr={false} />
+      <div className="pc-hint"><Info size={13} /> {snap ? `Last generated ${new Date(snap.generatedAt).toLocaleString("en-US")} by ${snap.by || "—"}. The EWT Schedule reconciles against that copy.` : "Not generated yet for this quarter. Downloading the DAT, Excel or PDF stores the copy the EWT Schedule reconciles against."}</div>
       <div className="form-card">
         <div className="form-grid">
           <LabeledField label="Quarter"><Field type="select" options={QUARTERS.map((q, i) => ({ value: i + 1, label: q.label }))} value={quarter} onChange={(v) => setQuarter(Number(v))} /></LabeledField>
@@ -10850,6 +11358,16 @@ function Style() {
       .imp-bulk-label { font-size: 12px; color: var(--text-secondary); }
       .imp-settings { margin-top: 18px; }
       .imp-related { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 70; max-width: 560px; background: var(--bg-surface-raised); border: 1px solid var(--warning-border); border-radius: 8px; padding: 10px 14px; font-size: 12px; color: var(--text-primary); box-shadow: var(--shadow-pop); }
+      .ewt-summary-wide { max-width: none; }
+      .ewt-atc-table tbody tr { cursor: pointer; }
+      .ewt-atc-table tr.current td { background: var(--accent-soft); }
+      .ewt-grid { grid-template-columns: minmax(150px, 1.2fr) repeat(5, minmax(100px, 1fr)); }
+      .ewt-snapinfo { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; font-weight: 500; }
+      .ewt-remit { margin-top: 10px; font-size: 12px; }
+      .ewt-tabs { display: flex; gap: 6px; margin-bottom: 10px; border-bottom: 1px solid var(--border); }
+      .ewt-tab { background: none; border: none; border-bottom: 2px solid transparent; padding: 7px 10px; font: inherit; font-size: 12.5px; color: var(--text-secondary); cursor: pointer; }
+      .ewt-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+      .tax-acct-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 14px; }
       .vt-toast { position: fixed; right: 20px; bottom: 20px; z-index: 1000; max-width: 460px; display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border-radius: 9px; background: var(--success-bg); border: 1px solid var(--success-border); color: var(--success-text); font-size: 13px; box-shadow: var(--shadow-pop); }
       @media (max-width: 640px) { .vs-check-grid { grid-template-columns: 1fr 1fr; } }
       .vs-table thead .ewt-grp-other { background: var(--grp-other); }
