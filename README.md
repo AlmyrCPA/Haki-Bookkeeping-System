@@ -2,7 +2,7 @@
 
 Philippine bookkeeping app (BIR-style books, VAT/withholding summaries, SLSPI/QAP/SAWT,
 alphalist, DAT/PDF generators). Originally a single-file browser artifact; now a
-Vite + React app backed by Firebase, deployable to Netlify.
+Vite + React app backed by Firebase, hosted on Firebase Hosting.
 
 ## Architecture
 
@@ -13,10 +13,12 @@ Vite + React app backed by Firebase, deployable to Netlify.
 | Persistence | `src/BookkeepingApp.jsx` — a single `onSnapshot` load/live-sync + a debounced `setDoc(..., { merge: true })` save. These replaced the two `window.storage` calls; nothing else in the ~6,500-line component changed. |
 | The app | `src/BookkeepingApp.jsx` (the migrated original). Exports a few primitives (`makeInitialData`, `emptyCompany`, `PARTY_TYPES`, `EntryModalShell`, `LabeledField`, `Field`, `HakiLogo`) reused by the Phase 1 shell. |
 | Phase 1 shell | `src/Login.jsx`, `src/ClientSwitcher.jsx` (sidebar dropdown, above the nav), `src/AddClientModal.jsx`. |
+| Theme | `src/theme.js` — Light / Dark design tokens on `<html data-theme>`. The per-user choice is saved at `/users/{uid}.preferences.theme`. |
+| Report exports | `src/reportExport.js` — shared ExcelJS / jsPDF helpers (numbers as numbers, SUM-formula totals, repeating PDF headers). |
 
 ## Local development
 
-Requires Node 18+ (Node 20 recommended — Netlify uses 20).
+Requires Node 18+ (Node 20 recommended).
 
 ```bash
 npm install
@@ -40,15 +42,21 @@ to run against production. To point a local build at a different Firebase projec
    ```
    (Rules are in `firestore.rules` — Phase 1: `allow read, write: if request.auth != null;`.)
 
-## Netlify deployment
+## Deploying (Firebase Hosting)
 
-1. Push this repo to GitHub.
-2. In Netlify: **Add new site → Import from Git**, pick the repo.
-3. Build settings are read from `netlify.toml` (build `npm run build`, publish `dist`,
-   SPA redirect to `index.html`). No env vars required.
-4. Deploy. Open the live URL, sign in with the user from step 2, add a client, done.
-5. In the Firebase console → Authentication → Settings → **Authorized domains**, add the
-   Netlify domain (`your-site.netlify.app` and any custom domain) so login works.
+Merging to `main` doesn't deploy by itself. After a change is merged:
+
+```bash
+git checkout main
+git pull
+npm install
+npm run build
+firebase deploy --only hosting
+```
+
+`firebase.json` publishes `dist` with an SPA rewrite to `index.html`. If `firestore.rules`
+changed, also run `firebase deploy --only firestore:rules`. Any custom domain must be listed
+under Authentication → Settings → **Authorized domains** so login works.
 
 ## Migrating existing client backups
 
