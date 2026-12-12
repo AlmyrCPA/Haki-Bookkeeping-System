@@ -8,13 +8,13 @@ import {
   Receipt, Wallet, ArrowDownToLine, ArrowUpFromLine, ScrollText, Scale,
   ClipboardList, TrendingUp, Landmark, Plus, Trash2, Menu, X, Info,
   ChevronDown, Save, RotateCcw, FileDown, FileUp, BarChart3, RefreshCw, Search, FileText, LogOut,
-  Settings, Check, Coins, Pencil, Undo2, Percent, Lock, UserRound, Loader2,
+  Settings, Check, Coins, Pencil, Undo2, Percent, Lock, UserRound, Loader2, AlertTriangle,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import { doc, onSnapshot, setDoc } from "firebase/firestore";
 import { themeTokenCss, useTheme, useThemeColors } from "./theme";
 import { auth } from "./firebase";
-import { newWorkbook, addReportSheet, downloadWorkbook, renderTablePdf, safeFilename, nextFrame } from "./reportExport";
+import { newWorkbook, addReportSheet, downloadWorkbook, renderTablePdf, safeFilename, nextFrame, writeBlock } from "./reportExport";
 import { db } from "./firebase";
 import { EmployeesRecordPage, employeeDisplayName, alphalistFieldsFromRecord, normalizeImportedEmployeeRecords } from "./tax/EmployeesRecord";
 import { Form1601CPage } from "./tax/Form1601C";
@@ -2524,7 +2524,7 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "pettycash" && <PettyCashPage data={data} setData={guardedSetData} />}
           {page === "fixedassets" && <FixedAssetLedgerPage data={data} setData={guardedSetData} />}
           {page === "generalledger" && <GeneralLedgerDetailPage data={data} postings={postings} coaMap={coaMap} />}
-          {page === "vat" && <VatSchedulePage data={data} setData={guardedSetData} postings={postings} />}
+          {page === "vat" && <VatSchedulePage data={data} setData={guardedSetData} postings={postings} onNavigate={setPage} />}
           {page === "ewt" && <EwtSchedulePage data={data} setData={guardedSetData} postings={postings} />}
           {page === "ledger" && <GeneralLedgerPage data={data} postings={postings} coaMap={coaMap} />}
           {page === "transactions" && <TransactionDetailsPage data={data} setData={guardedSetData} postings={postings} coaMap={coaMap} />}
@@ -5545,7 +5545,7 @@ async function exportVatSchedulePDF(data, s) {
   doc.save(`VAT-Schedule-${s.year}-A4-${todayFileStamp()}.pdf`);
 }
 
-function VatSchedulePage({ data, setData, postings }) {
+function VatSchedulePage({ data, setData, postings, onNavigate }) {
   const [year, setYear] = useState(new Date().getFullYear());
   const byYear = useMemo(() => aggregateVatByYear(data), [data.sales, data.purchases, data.importation, data.vatTypes]);
   const sched = useMemo(() => computeVatSchedule(data, year, byYear), [data.vatSchedule, year, byYear]);
@@ -5561,21 +5561,6 @@ function VatSchedulePage({ data, setData, postings }) {
     setCfg({ paid });
   };
   const storedPaid = (q) => ((((data.vatSchedule || {})[year] || {}).paid || [])[q] ?? "");
-
-  // Check strip: schedule totals vs the GL's VAT accounts for the same year.
-  const gl = useMemo(() => {
-    const start = new Date(year, 0, 1), end = monthEnd(year, 11);
-    let output = 0, input = 0;
-    postings.forEach((p) => {
-      if (!inRange(p.date, start, end)) return;
-      if (p.code === "2200") output += p.credit - p.debit;
-      if (p.code === "1400") input += p.debit - p.credit;
-    });
-    return { output: round2(output), input: round2(input) };
-  }, [postings, year]);
-  const outDiff = round2(sched.total.totalOutputVat - gl.output);
-  const inDiff = round2(sched.total.totalInputVat - gl.input);
-  const reconciled = Math.abs(outDiff) < 1 && Math.abs(inDiff) < 1;
 
   const reportExport = useReportExport(() => exportVatSchedulePDF(data, sched), () => exportVatScheduleExcel(data, sched));
   const exportHook = { exportPDF: reportExport.exportPDF, exportExcel: reportExport.exportExcel };
@@ -5642,19 +5627,519 @@ function VatSchedulePage({ data, setData, postings }) {
         </div>
       </div>
 
-      <div className={"vs-check " + (reconciled ? "ok" : "warn")}>
-        <div className="vs-check-head">{reconciled ? <><Check size={14} /> Reconciled with the General Ledger</> : <><Info size={14} /> Doesn't tie to the General Ledger</>}</div>
-        <div className="vs-check-grid">
-          <span></span><span className="vs-check-col">Schedule</span><span className="vs-check-col">General Ledger</span><span className="vs-check-col">Difference</span>
-          <span>Total Output VAT vs 2200 (credit − debit)</span><span className="num">{fmtPlain(sched.total.totalOutputVat)}</span><span className="num">{fmtPlain(gl.output)}</span><span className="num">{fmtParen(outDiff)}</span>
-          <span>Total Input VAT vs 1400 (debit − credit)</span><span className="num">{fmtPlain(sched.total.totalInputVat)}</span><span className="num">{fmtPlain(gl.input)}</span><span className="num">{fmtParen(inDiff)}</span>
+      <VatTieOut data={data} setData={setData} postings={postings} sched={sched} year={year} onNavigate={onNavigate} />
+    </div>
+  );
+}
+
+/* ============================== VAT SCHEDULE — GL TIE-OUT BY PERIOD ============================== */
+// The year-level comparison (schedule Total Output VAT vs 2200 credit − debit, Total Input VAT vs
+// 1400 debit − credit) generalized to any date range. Schedule figures come straight from the
+// schedule's own month buckets (computeVatSchedule), so the 12 months always add up to the year.
+
+const VT_PERIOD_OPTIONS = [
+  { key: "Y", label: "Full year" },
+  ...[0, 1, 2, 3].map((q) => ({ key: "Q" + q, label: "Q" + (q + 1) })),
+  ...MONTHS.map((m, i) => ({ key: "M" + i, label: m })),
+];
+function vatPeriod(year, key) {
+  if (key && key[0] === "M") { const m = Number(key.slice(1)); return { key, months: [m], start: new Date(year, m, 1), end: monthEnd(year, m), label: `${MONTHS[m]} ${year}` }; }
+  if (key && key[0] === "Q") { const q = Number(key.slice(1)); return { key, months: [q * 3, q * 3 + 1, q * 3 + 2], start: new Date(year, q * 3, 1), end: monthEnd(year, q * 3 + 2), label: `Q${q + 1} ${year}` }; }
+  return { key: "Y", months: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], start: new Date(year, 0, 1), end: monthEnd(year, 11), label: `${year}` };
+}
+// GL side of the comparison for a date range — the same rule the year box has always used.
+function vatGlForRange(postings, start, end) {
+  let output = 0, input = 0;
+  postings.forEach((p) => {
+    if (!inRange(p.date, start, end)) return;
+    if (p.code === "2200") output += p.credit - p.debit;
+    if (p.code === "1400") input += p.debit - p.credit;
+  });
+  return { output: round2(output), input: round2(input) };
+}
+function vatTieOutFor(sched, postings, year, key) {
+  const per = vatPeriod(year, key);
+  const src = per.key === "Y" ? sched.total : null;
+  const schedOut = round2(src ? src.totalOutputVat : per.months.reduce((a, m) => a + sched.months[m].totalOutputVat, 0));
+  const schedIn = round2(src ? src.totalInputVat : per.months.reduce((a, m) => a + sched.months[m].totalInputVat, 0));
+  const gl = vatGlForRange(postings, per.start, per.end);
+  const outDiff = round2(schedOut - gl.output), inDiff = round2(schedIn - gl.input);
+  return { ...per, schedOut, schedIn, glOut: gl.output, glIn: gl.input, outDiff, inDiff, ties: Math.abs(outDiff) < 0.01 && Math.abs(inDiff) < 0.01 };
+}
+
+const VT_REASONS = {
+  1: "Manual General Journal entry",
+  2: "Exempt / Zero-Rated / Non-VAT transaction that posted VAT",
+  3: "VAT Type with a blank SLSPI field",
+  4: "Other / unmatched GL line",
+  5: "Importation VAT not in the GL",
+  6: "Schedule line with no GL posting",
+};
+const VT_SCHED_PURCHASE_FIELDS = ["Other than capital goods", "Services", "Capital goods"];
+
+// Line-level trace for a date range: every schedule source line and every 2200 / 1400 posting, keyed
+// by the transaction they come from. Lines where schedule ≠ GL are the ones behind the difference.
+function vatTieOutLines(data, postings, start, end) {
+  const inP = (d) => inRange(d, start, end);
+  const sides = { output: new Map(), input: new Map() };
+  const get = (side, key, base) => {
+    const m = sides[side];
+    if (!m.has(key)) m.set(key, { key, side, sched: 0, gl: 0, glDebit: 0, glCredit: 0, ...base });
+    return m.get(key);
+  };
+  (data.sales || []).forEach((r) => {
+    const v = num(r.outputVat);
+    if (!v || !inP(r.date)) return;
+    get("output", "sales:" + r.id, { date: r.date, source: "Sales Journal", ref: r.siNo, party: r.customer, tin: r.tin, vatType: r.vatType || "", journalKey: "sales", rowId: r.id }).sched += v;
+  });
+  (data.purchases || []).forEach((r) => {
+    if (!VT_SCHED_PURCHASE_FIELDS.includes(purchaseSlspiField(data, r))) return;
+    const v = num(r.inputVat);
+    if (!v || !inP(r.date)) return;
+    get("input", "purchases:" + r.id, { date: r.date, source: "Purchase Journal", ref: r.invNo, party: r.supplier, tin: r.tin, vatType: r.vatType || "", journalKey: "purchases", rowId: r.id }).sched += v;
+  });
+  (data.importation || []).forEach((r) => {
+    const v = num(r.vatPaid);
+    if (!v || !inP(r.date) || r.vatStatus === "VAT not creditable") return;
+    const key = r.journalEntryId ? `${r.journalType}:${r.journalEntryId}` : "importation:" + r.id;
+    get("input", key, { date: r.date, source: "Importation Ledger", ref: r.importEntryNo, party: r.supplier, tin: "", vatType: "Importation", journalKey: "importation", rowId: r.id, importationId: r.id }).sched += v;
+  });
+  (data.generalJournal || []).forEach((jv) => {
+    // Posted credit memos are schedule transactions, not manual entries (see Credit Memos).
+    if (!jv.creditMemoId || !inP(jv.date)) return;
+    (jv.lines || []).forEach((l) => {
+      if (l.account !== "2200") return;
+      const v = num(l.credit) - num(l.debit);
+      if (v) get("output", "generaljournal:" + jv.id, { date: jv.date, source: "Credit Memo", ref: jv.creditMemoNo || jv.jvNo, party: jv.customer || "", tin: jv.customerTin || "", vatType: (l.vatType || ""), journalKey: "generaljournal", rowId: jv.id, creditMemoId: jv.creditMemoId, origInvoice: jv.origInvoiceNo }).sched += v;
+    });
+  });
+  postings.forEach((p) => {
+    if ((p.code !== "2200" && p.code !== "1400") || !inP(p.date)) return;
+    const side = p.code === "2200" ? "output" : "input";
+    const amt = side === "output" ? p.credit - p.debit : p.debit - p.credit;
+    // A linked importation entry carries the importation's key, so its 1400 line matches the ledger row.
+    let key = p.journalKey + ":" + p.rowId;
+    const it = get(side, key, { date: p.date, source: p.source, ref: p.ref, party: p.party, desc: p.desc, journalKey: p.journalKey, rowId: p.rowId });
+    it.gl += amt; it.glDebit += p.debit; it.glCredit += p.credit;
+    if (!it.desc) it.desc = p.desc;
+  });
+
+  const classify = (it) => {
+    if (it.sched === 0) {
+      if (it.journalKey === "generaljournal") return 1;
+      if (it.journalKey === "purchases") {
+        const r = (data.purchases || []).find((x) => x.id === it.rowId);
+        const field = r ? purchaseSlspiField(data, r) : "";
+        it.vatType = r ? r.vatType || "" : "";
+        if (/exempt|zero|non[- ]?vat/i.test(`${it.vatType} ${field}`)) return 2;
+        if (!field) return 3;
+      }
+      return 4;
+    }
+    if (it.gl === 0) return it.journalKey === "importation" ? 5 : 6;
+    return 4;
+  };
+  const out = {};
+  ["output", "input"].forEach((side) => {
+    out[side] = [...sides[side].values()]
+      .map((it) => ({ ...it, sched: round2(it.sched), gl: round2(it.gl), diff: round2(it.sched - it.gl) }))
+      .filter((it) => Math.abs(it.diff) >= 0.005)
+      .map((it) => ({ ...it, reason: classify(it) }))
+      .sort((a, b) => a.reason - b.reason || (parseAppDate(a.date) || 0) - (parseAppDate(b.date) || 0));
+  });
+  return out;
+}
+function groupByReason(lines) {
+  const groups = [];
+  [1, 2, 3, 4, 5, 6].forEach((r) => {
+    const ls = lines.filter((l) => l.reason === r);
+    if (ls.length) groups.push({ reason: r, label: VT_REASONS[r], lines: ls, subtotal: round2(ls.reduce((a, l) => a + l.diff, 0)) });
+  });
+  return groups;
+}
+
+async function exportVatTieOutExcel(data, tie, lines, monthly) {
+  const wb = await newWorkbook();
+  const c = data.company || {};
+  const generated = new Date().toLocaleString("en-US");
+  const sum = wb.addWorksheet("Summary");
+  const groupsOut = groupByReason(lines.output), groupsIn = groupByReason(lines.input);
+  const unexplained = (diff, gs) => round2(diff - gs.reduce((a, g) => a + g.subtotal, 0));
+  writeBlock(sum, [
+    { cells: [c.registeredName || c.name || "Client"], bold: true },
+    { cells: [`TIN: ${c.tin || "—"}`] },
+    { cells: [`VAT Schedule — General Ledger tie-out — ${tie.key === "Y" ? `Full year ${tie.label}` : tie.label}`] },
+    { cells: [`Generated ${generated} by ${currentUserLabel()}`] },
+    { cells: [] },
+    { cells: ["", "Schedule", "General Ledger", "Difference"], bold: true, fill: "gray" },
+    { cells: ["Output VAT vs 2200 (credit − debit)", tie.schedOut, tie.glOut, tie.outDiff] },
+    { cells: ["Input VAT vs 1400 (debit − credit)", tie.schedIn, tie.glIn, tie.inDiff] },
+    { cells: [] },
+    { cells: ["Difference by reason", "Output VAT – 2200", "Input VAT – 1400"], bold: true, fill: "gray" },
+    ...[1, 2, 3, 4, 5, 6].map((r) => ({ cells: [VT_REASONS[r], (groupsOut.find((g) => g.reason === r) || {}).subtotal || 0, (groupsIn.find((g) => g.reason === r) || {}).subtotal || 0] })),
+    { cells: ["Unexplained", unexplained(tie.outDiff, groupsOut), unexplained(tie.inDiff, groupsIn)] },
+  ]);
+  sum.getColumn(1).width = 58; [2, 3, 4].forEach((i) => { sum.getColumn(i).width = 18; });
+
+  const cols = [
+    { header: "Date", type: "date" }, { header: "Source", type: "text" }, { header: "Ref No.", type: "text" },
+    { header: "Customer / Payee", type: "text" }, { header: "TIN", type: "text" }, { header: "VAT Type", type: "text" },
+    { header: "Account", type: "text" }, { header: "Debit", type: "num" }, { header: "Credit", type: "num" },
+    { header: "Net Amount (Sched − GL)", type: "num" }, { header: "Reason", type: "text" },
+  ];
+  const sheet = (name, side, acct) => {
+    const gs = groupByReason(lines[side]);
+    addReportSheet(wb, name, {
+      headerLines: [c.registeredName || c.name || "Client", `${name} — ${tie.label}`],
+      columns: cols, labelCol: 6,
+      groups: gs.map((g) => ({ title: g.label, subtotalLabel: `Subtotal — ${g.label}`,
+        rows: g.lines.map((l) => [l.date, l.source, l.ref || "", l.party || "", l.tin || "", l.vatType || "", acct, l.glDebit || null, l.glCredit || null, l.diff, g.label]) })),
+      grandTotalLabel: "Total difference",
+      emptyMessage: "No differences for this period",
+    });
+  };
+  sheet("Output VAT – 2200", "output", "2200");
+  sheet("Input VAT – 1400", "input", "1400");
+
+  if (tie.key !== "Y" && tie.key[0] !== "Q") { /* month: no breakdown sheet */ }
+  else {
+    const ms = tie.months;
+    const qs = [...new Set(ms.map((m) => Math.floor(m / 3)))];
+    addReportSheet(wb, "Monthly breakdown", {
+      headerLines: [c.registeredName || c.name || "Client", `Monthly breakdown — ${tie.label}`],
+      columns: [{ header: "Month", type: "text" }, { header: "Output VAT (Schedule)", type: "num" }, { header: "2200 (GL)", type: "num" }, { header: "Difference", type: "num" },
+        { header: "Input VAT (Schedule)", type: "num" }, { header: "1400 (GL)", type: "num" }, { header: "Difference", type: "num" }],
+      labelCol: 0,
+      groups: qs.map((q) => ({ subtotalLabel: `Q${q + 1} subtotal`,
+        rows: [0, 1, 2].map((k) => monthly[q * 3 + k]).map((t) => [MONTHS[t.months[0]], t.schedOut, t.glOut, t.outDiff, t.schedIn, t.glIn, t.inDiff]) })),
+      grandTotalLabel: "Total",
+    });
+  }
+  const fname = safeFilename(`${c.name || c.registeredName || "Client"} - VAT GL Tie-out - ${tie.key === "Y" ? `Full year ${tie.label}` : tie.label}`) + ".xlsx";
+  await downloadWorkbook(wb, fname);
+}
+
+function VatTieOut({ data, setData, postings, sched, year, onNavigate }) {
+  const lock = React.useContext(LockPeriodContext);
+  const [periodKey, setPeriodKey] = useState("Y");
+  const tie = useMemo(() => vatTieOutFor(sched, postings, year, periodKey), [sched, postings, year, periodKey]);
+  const yearTie = useMemo(() => vatTieOutFor(sched, postings, year, "Y"), [sched, postings, year]);
+  const monthly = useMemo(() => MONTHS.map((_, m) => vatTieOutFor(sched, postings, year, "M" + m)), [sched, postings, year]);
+  const quarterly = useMemo(() => [0, 1, 2, 3].map((q) => vatTieOutFor(sched, postings, year, "Q" + q)), [sched, postings, year]);
+  const [showMonthly, setShowMonthly] = useState(null); // null = follow the default (expanded when the year doesn't tie)
+  const monthlyOpen = showMonthly == null ? !yearTie.ties : showMonthly;
+  const drillRef = useRef(null);
+  const [focusDrill, setFocusDrill] = useState(0);
+
+  // Dev check: the 12 months must add up to the full-year figures exactly.
+  useEffect(() => {
+    const so = round2(monthly.reduce((a, t) => a + t.outDiff, 0)), si = round2(monthly.reduce((a, t) => a + t.inDiff, 0));
+    if (Math.abs(so - yearTie.outDiff) >= 0.01 || Math.abs(si - yearTie.inDiff) >= 0.01) {
+      console.warn("[VAT tie-out] monthly differences don't add up to the full year", { so, si, year: yearTie });
+    }
+  }, [monthly, yearTie]);
+
+  const lines = useMemo(() => vatTieOutLines(data, postings, tie.start, tie.end), [data, postings, tie.start, tie.end]);
+  const showDrill = tie.key !== "Y" && !tie.ties;
+  const [sel, setSel] = useState(() => new Set());
+  useEffect(() => { setSel(new Set()); }, [periodKey, year]);
+  const toggle = (k) => setSel((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; });
+
+  // Modals: { kind: "gj", initial, title, onSubmit } | { kind: "purchases"|"sales"|"disbursements"|"receipts", rows } | { kind: "confirm", ... }
+  const [modal, setModal] = useState(null);
+  const [toast, setToast] = useState(null);
+  const pendingToast = useRef(null);
+  const toastTimer = useRef(null);
+  useEffect(() => {
+    const p = pendingToast.current;
+    if (!p) return;
+    pendingToast.current = null;
+    const t = vatTieOutFor(sched, postings, year, p.periodKey);
+    const left = p.side === "output" ? t.outDiff : t.inDiff;
+    setToast(`${p.verb} — ${t.label} ${p.side === "output" ? "Output" : "Input"} VAT difference now ${fmtParen(left)}`);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 6000);
+  }, [sched, postings, year]);
+  const afterSave = (side, verb = "Adjustment posted") => { pendingToast.current = { side, verb, periodKey }; };
+
+  const periodLocked = isDateLocked(toMDY(`${pad2(tie.end.getMonth() + 1)}/${pad2(tie.end.getDate())}/${tie.end.getFullYear()}`), lock);
+  const lockTip = lock ? `The books are locked through ${lockLabel(lock)} — move the lock period in Settings to make changes.` : "";
+  const endMDY = `${pad2(tie.end.getMonth() + 1)}/${pad2(tie.end.getDate())}/${tie.end.getFullYear()}`;
+  const vatAcct = (side) => (side === "output" ? "2200" : "1400");
+  // Line on the VAT account that closes `diff` (Schedule − GL) for that side.
+  const closingLine = (side, diff) => {
+    const up = side === "input" ? diff > 0 : diff < 0; // debit when the GL figure must rise on 1400 / fall on 2200
+    const amt = round2(Math.abs(diff));
+    return { account: vatAcct(side), debit: up ? amt : 0, credit: up ? 0 : amt };
+  };
+
+  const openAdjusting = (items) => {
+    const side = items[0].side;
+    const refs = items.map((l) => l.ref || l.source).filter(Boolean);
+    setModal({
+      kind: "gj", title: "Create adjusting entry", submitLabel: "Post adjusting entry", side,
+      initial: {
+        date: endMDY,
+        particulars: `VAT tie-out adjustment – ${tie.label} – ref ${refs.join(", ")}`,
+        lines: [...items.map((l) => closingLine(l.side, l.diff)), { account: "", debit: 0, credit: 0 }],
+      },
+      onSubmit: (jv) => { setData((d) => ({ ...d, generalJournal: [...d.generalJournal, jv] })); afterSave(side); setModal(null); setSel(new Set()); },
+    });
+  };
+  const openPostImportation = (l) => {
+    const r = (data.importation || []).find((x) => x.id === l.rowId);
+    setModal({
+      kind: "gj", title: "Post importation VAT to the GL", submitLabel: "Post", side: "input",
+      initial: { date: r ? r.date : endMDY, particulars: `Importation VAT – Importation Ledger ref ${l.ref || ""}`,
+        lines: [{ account: "1400", debit: round2(l.diff), credit: 0 }, { account: "", debit: 0, credit: 0 }] },
+      onSubmit: (jv) => { setData((d) => ({ ...d, generalJournal: [...d.generalJournal, jv] })); afterSave("input"); setModal(null); },
+    });
+  };
+  const openEditGj = (l) => {
+    const jv = data.generalJournal.find((x) => x.id === l.rowId);
+    if (!jv) return;
+    setModal({
+      kind: "gj", title: `Edit ${jv.jvNo || "Journal Voucher"}`, submitLabel: "Save changes", side: l.side, initial: jv,
+      onSubmit: (nv) => { setData((d) => ({ ...d, generalJournal: d.generalJournal.map((x) => (x.id === jv.id ? { ...x, ...nv, id: x.id } : x)) })); afterSave(l.side, "Entry saved"); setModal(null); },
+    });
+  };
+  const reverseGj = (l) => {
+    const jv = data.generalJournal.find((x) => x.id === l.rowId);
+    if (!jv) return;
+    setModal({
+      kind: "confirm", title: `Reverse ${jv.jvNo || "entry"}`, confirmLabel: "Create reversing entry",
+      message: `Create a General Journal entry dated ${jv.date} that reverses ${jv.jvNo || "this entry"} (debits and credits swapped)?`,
+      onConfirm: () => {
+        setData((d) => ({ ...d, generalJournal: [...d.generalJournal, {
+          id: uid(), jvNo: suggestNextJvNo(d.generalJournal, jv.date), date: jv.date,
+          particulars: `Reversal of ${jv.jvNo || "entry"} – ${jv.particulars || ""}`.trim(),
+          lines: (jv.lines || []).map((x) => ({ id: uid(), account: x.account, debit: num(x.credit), credit: num(x.debit) })),
+        }] }));
+        afterSave(l.side, "Reversing entry posted");
+        setModal(null);
+      },
+    });
+  };
+  const SRC_CFG = { purchases: ["purchases", "invNo", "supplier"], sales: ["sales", "siNo", "customer"], disbursements: ["disbursements", "cvNo", "vendor"], receipts: ["receipts", "orNo", "from"] };
+  const openEditTxn = (l) => {
+    if (l.journalKey === "generaljournal") return openEditGj(l);
+    if (l.journalKey === "importation") { onNavigate && onNavigate("importation"); return; }
+    const cfg = SRC_CFG[l.journalKey];
+    if (!cfg) return;
+    const row = (data[cfg[0]] || []).find((r) => r.id === l.rowId);
+    if (!row) return;
+    setModal({ kind: l.journalKey, rows: findEntryGroup(data[cfg[0]], row, cfg[1], cfg[2]), side: l.side });
+  };
+  const fixVatType = (l) => {
+    setModal({
+      kind: "confirm", title: "Fix VAT Type setup", confirmLabel: "Open VAT Types",
+      message: `“${l.vatType || "This VAT Type"}” has a blank SLSPI Field, so its input VAT posts to 1400 but stays out of the schedule. Changing the VAT Type affects every transaction that uses it.`,
+      onConfirm: () => { setModal(null); onNavigate && onNavigate("vattypes"); },
+    });
+  };
+  const lineLocked = (l) => periodLocked || isDateLocked(l.date, lock);
+  const actionsFor = (l) => {
+    const dis = lineLocked(l);
+    const B = (label, fn, extra) => <button key={label} className="io-btn vt-act" disabled={dis} title={dis ? lockTip : extra} onClick={() => fn(l)}>{label}</button>;
+    const acts = [];
+    if (l.reason === 1) acts.push(B("Edit entry", openEditGj), B("Reverse", reverseGj));
+    else if (l.reason === 2) acts.push(B("Edit transaction", openEditTxn));
+    else if (l.reason === 3) acts.push(B("Edit transaction", openEditTxn), B("Fix VAT Type setup", fixVatType, "Affects every transaction using this VAT Type"));
+    else if (l.reason === 4) acts.push(B("Edit entry", openEditTxn));
+    else if (l.reason === 5) acts.push(B("Post to GL", openPostImportation));
+    else if (l.reason === 6) acts.push(B("Edit transaction", openEditTxn));
+    acts.push(B("Create adjusting entry", (x) => openAdjusting([x])));
+    return acts;
+  };
+
+  const goPeriod = (key, drill) => { setPeriodKey(key); if (drill) setFocusDrill((n) => n + 1); };
+  useEffect(() => {
+    if (!focusDrill || !drillRef.current) return;
+    const first = drillRef.current.querySelector(".vt-group");
+    (first || drillRef.current).scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [focusDrill, periodKey]);
+
+  const allLines = [...lines.output, ...lines.input];
+  const selected = allLines.filter((l) => sel.has(l.key));
+  const exportLines = sel.size ? { output: lines.output.filter((l) => sel.has(l.key)), input: lines.input.filter((l) => sel.has(l.key)) } : lines;
+  const [exporting, setExporting] = useState(false);
+  const runExport = async () => {
+    setExporting(true); await nextFrame();
+    try { await exportVatTieOutExcel(data, tie, exportLines, monthly); }
+    catch (e) { console.error(e); setToast("Couldn't generate the Excel file."); }
+    setExporting(false);
+  };
+
+  const D = (v) => (Math.abs(v) >= 0.01
+    ? <span className="vt-diff"><AlertTriangle size={11} /> {fmtParen(v)}</span>
+    : <span className="vt-zero">0.00</span>);
+  const monthRow = (t, m) => {
+    const bad = !t.ties;
+    return (
+      <tr key={"m" + m} className={"vt-mrow" + (bad ? " bad" : "") + (periodKey === "M" + m ? " current" : "")} onClick={() => goPeriod("M" + m, bad)}>
+        <td>{MONTHS[m]}</td>
+        <td className="num">{fmtPlain(t.schedOut)}</td><td className="num">{fmtPlain(t.glOut)}</td><td className="num">{D(t.outDiff)}</td>
+        <td className="num">{fmtPlain(t.schedIn)}</td><td className="num">{fmtPlain(t.glIn)}</td><td className="num">{D(t.inDiff)}</td>
+        <td>{bad && <button className="io-btn vt-view" onClick={(e) => { e.stopPropagation(); goPeriod("M" + m, true); }}>View transactions with difference</button>}</td>
+      </tr>
+    );
+  };
+  const qRow = (t, q) => (
+    <tr key={"q" + q} className={"vt-qrow" + (!t.ties ? " bad" : "") + (periodKey === "Q" + q ? " current" : "")} onClick={() => goPeriod("Q" + q, !t.ties)}>
+      <td>Q{q + 1} subtotal</td>
+      <td className="num">{fmtPlain(t.schedOut)}</td><td className="num">{fmtPlain(t.glOut)}</td><td className="num">{D(t.outDiff)}</td>
+      <td className="num">{fmtPlain(t.schedIn)}</td><td className="num">{fmtPlain(t.glIn)}</td><td className="num">{D(t.inDiff)}</td>
+      <td>{!t.ties && <button className="io-btn vt-view" onClick={(e) => { e.stopPropagation(); goPeriod("Q" + q, true); }}>View transactions with difference</button>}</td>
+    </tr>
+  );
+
+  const sideBlock = (side, title, diff) => {
+    const gs = groupByReason(lines[side]);
+    const unexplained = round2(diff - gs.reduce((a, g) => a + g.subtotal, 0));
+    const glOnly = gs.filter((g) => g.reason <= 4), schedOnly = gs.filter((g) => g.reason >= 5);
+    const renderGroups = (list) => list.map((g) => (
+      <div key={g.reason} className={"vt-group" + (Math.abs(g.subtotal) >= 0.01 ? " nonzero" : "")}>
+        <table className="ledger-table vt-lines">
+          <thead><tr>
+            <th style={{ width: 28 }}></th><th style={{ width: 90 }}>Date</th><th style={{ width: 130 }}>Source</th><th style={{ width: 100 }}>Ref No.</th>
+            <th>Description / Payee</th><th style={{ width: 150 }}>VAT Type</th><th className="num-head" style={{ width: 120 }}>Amount (Sched − GL)</th><th>Actions</th>
+          </tr></thead>
+          <tbody>
+            <tr className="vt-reason"><td colSpan={8}>{g.reason}. {g.label}</td></tr>
+            {g.lines.map((l) => (
+              <tr key={l.key} className={sel.has(l.key) ? "row-selected" : ""}>
+                <td className="text-center"><input type="checkbox" className="row-check" checked={sel.has(l.key)} onChange={() => toggle(l.key)} disabled={lineLocked(l)} /></td>
+                <td>{l.date}</td><td>{l.source}{l.origInvoice ? <div className="vt-sub">re Invoice {l.origInvoice}</div> : null}</td>
+                <td>{l.ref || "—"}</td>
+                <td><div className="vt-desc" title={[l.party, l.desc].filter(Boolean).join(" — ")}>{[l.party, l.desc].filter(Boolean).join(" — ") || "—"}</div></td>
+                <td>{l.vatType || "—"}</td>
+                <td className="num">{fmtParen(l.diff)}</td>
+                <td><div className="vt-actions">{actionsFor(l)}</div></td>
+              </tr>
+            ))}
+            <tr className="vt-subtotal"><td colSpan={6}>Subtotal — {g.label}</td><td className="num">{fmtParen(g.subtotal)}</td><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+    ));
+    return (
+      <div className="vt-side">
+        <div className="vt-side-head"><strong>{title}</strong><span>Difference {fmtParen(diff)}</span></div>
+        {!gs.length && Math.abs(diff) < 0.01 && <div className="vt-empty">Ties for {tie.label}.</div>}
+        {glOnly.length > 0 && <div className="vt-sub-title">What's in the GL but not in the schedule</div>}
+        {renderGroups(glOnly)}
+        {schedOnly.length > 0 && <div className="vt-sub-title">In the schedule but not in the GL</div>}
+        {renderGroups(schedOnly)}
+        {Math.abs(unexplained) >= 0.01 && <div className="vt-unexplained">Unexplained: {fmtParen(unexplained)}</div>}
+      </div>
+    );
+  };
+
+  const draftCMs = (data.creditMemos || []).filter((cm) => cm.status !== "Posted" && inRange(cm.date, tie.start, tie.end));
+
+  return (
+    <div className={"vs-check " + (tie.ties ? "ok" : "warn")}>
+      <div className="vs-check-head vt-head">
+        <span className="vt-title">{tie.ties ? <><Check size={14} /> Ties to the General Ledger</> : <><Info size={14} /> Doesn't tie to the General Ledger</>}{tie.key !== "Y" && <> — {tie.label}</>}</span>
+        <label className="vt-period">Period:
+          <select className="io-select" value={periodKey} onChange={(e) => setPeriodKey(e.target.value)}>
+            {VT_PERIOD_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="vs-check-grid">
+        <span></span><span className="vs-check-col">Schedule</span><span className="vs-check-col">General Ledger</span><span className="vs-check-col">Difference</span>
+        <span>Total Output VAT vs 2200 (credit − debit)</span><span className="num">{fmtPlain(tie.schedOut)}</span><span className="num">{fmtPlain(tie.glOut)}</span><span className="num">{fmtParen(tie.outDiff)}</span>
+        <span>Total Input VAT vs 1400 (debit − credit)</span><span className="num">{fmtPlain(tie.schedIn)}</span><span className="num">{fmtPlain(tie.glIn)}</span><span className="num">{fmtParen(tie.inDiff)}</span>
+      </div>
+      {tie.key === "Y" && !tie.ties && (
+        <div className="vs-check-causes">
+          Likely causes: manual General Journal entries to 2200 / 1400; input VAT on Exempt, Zero-Rated or Non-VAT purchases, or on a VAT Type with a blank SLSPI Field (they post to 1400 but aren't in the schedule); importation VAT not yet posted to the books; or entries dated outside {year}. Use the monthly breakdown to find the month.
         </div>
-        {!reconciled && (
-          <div className="vs-check-causes">
-            Likely causes: manual General Journal entries to 2200 / 1400; input VAT on Exempt, Zero-Rated or Non-VAT purchases, or on a VAT Type with a blank SLSPI Field (they post to 1400 but aren't in the schedule); importation VAT, which the Importation Ledger doesn't post to the GL; or entries dated outside {year}.
+      )}
+
+      <div className="vt-monthly">
+        <button className="vt-toggle" onClick={() => setShowMonthly(!monthlyOpen)}><ChevronDown size={14} className={monthlyOpen ? "" : "vt-rot"} /> Monthly breakdown</button>
+        {monthlyOpen && (
+          <div className="table-scroll vt-mscroll">
+            <table className="ledger-table vt-mtable">
+              <thead><tr>
+                <th>Month</th><th className="num-head">Output VAT (Schedule)</th><th className="num-head">2200 (GL)</th><th className="num-head">Difference</th>
+                <th className="num-head">Input VAT (Schedule)</th><th className="num-head">1400 (GL)</th><th className="num-head">Difference</th><th></th>
+              </tr></thead>
+              <tbody>
+                {[0, 1, 2, 3].flatMap((q) => [...[0, 1, 2].map((k) => monthRow(monthly[q * 3 + k], q * 3 + k)), qRow(quarterly[q], q)])}
+                <tr className="vt-trow" onClick={() => goPeriod("Y")}>
+                  <td>Total</td>
+                  <td className="num">{fmtPlain(yearTie.schedOut)}</td><td className="num">{fmtPlain(yearTie.glOut)}</td><td className="num">{D(yearTie.outDiff)}</td>
+                  <td className="num">{fmtPlain(yearTie.schedIn)}</td><td className="num">{fmtPlain(yearTie.glIn)}</td><td className="num">{D(yearTie.inDiff)}</td><td></td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         )}
       </div>
+
+      {(showDrill || tie.key !== "Y") && (
+        <div className="vt-drill" ref={drillRef}>
+          <div className="vt-drill-head">
+            <h4>{showDrill ? `What's behind the difference — ${tie.label}` : `Transaction details — ${tie.label}`}</h4>
+            <div className="io-toolbar">
+              {showDrill && <button className="io-btn accent" onClick={() => setFocusDrill((n) => n + 1)}>View transactions with difference</button>}
+              <button className="io-btn" onClick={runExport} disabled={exporting}>{exporting ? <Loader2 size={13} className="spin" /> : <FileDown size={13} />} Export to Excel</button>
+            </div>
+          </div>
+          {draftCMs.length > 0 && (
+            <div className="vt-info"><Info size={13} /> Draft credit memos not yet posted: {draftCMs.length}, {fmtPlain(draftCMs.reduce((a, cm) => a + num(cm.totalVat), 0))} VAT.
+              {onNavigate && <button className="vs-link" onClick={() => onNavigate("creditmemos")}>Post them</button>}</div>
+          )}
+          {sel.size > 0 && (
+            <div className="selection-bar">
+              {sel.size} selected
+              <div className="selection-actions">
+                <button className="io-btn accent" disabled={new Set(selected.map((l) => l.side)).size > 1}
+                  title={new Set(selected.map((l) => l.side)).size > 1 ? "Select lines from one side (Output or Input) at a time" : undefined}
+                  onClick={() => openAdjusting(selected)}>Create one adjusting entry for selected</button>
+              </div>
+              <button className="io-btn" onClick={() => setSel(new Set())}>Clear</button>
+            </div>
+          )}
+          {showDrill ? (
+            <>
+              {sideBlock("output", "Output VAT – 2200", tie.outDiff)}
+              {sideBlock("input", "Input VAT – 1400", tie.inDiff)}
+            </>
+          ) : <div className="vt-empty">No differences for {tie.label} — the schedule ties to the General Ledger.</div>}
+        </div>
+      )}
+
+      {modal && modal.kind === "gj" && (
+        <JournalVoucherModal data={data} initial={modal.initial} title={modal.title} submitLabel={modal.submitLabel}
+          onCancel={() => setModal(null)} onSubmit={modal.onSubmit} />
+      )}
+      {modal && modal.kind === "confirm" && (
+        <ConfirmModal title={modal.title} message={modal.message} confirmLabel={modal.confirmLabel} onCancel={() => setModal(null)} onConfirm={modal.onConfirm} />
+      )}
+      {modal && modal.kind === "purchases" && (
+        <PurchaseEntryModal data={data} setData={setData} initialRows={modal.rows} onCancel={() => setModal(null)}
+          onSubmit={(rows) => { setData((d) => ({ ...d, purchases: replaceEntryRows(d.purchases, modal.rows.map((r) => r.id), rows) })); afterSave(modal.side, "Transaction saved"); setModal(null); }} />
+      )}
+      {modal && modal.kind === "sales" && (
+        <SalesEntryModal data={data} setData={setData} initialRows={modal.rows} onCancel={() => setModal(null)}
+          onSubmit={(rows) => { setData((d) => ({ ...d, sales: replaceEntryRows(d.sales, modal.rows.map((r) => r.id), rows) })); afterSave(modal.side, "Transaction saved"); setModal(null); }} />
+      )}
+      {modal && modal.kind === "disbursements" && (
+        <DisbEntryModal data={data} setData={setData} initialRows={modal.rows} onCancel={() => setModal(null)}
+          onSubmit={(rows) => { setData((d) => ({ ...d, disbursements: replaceEntryRows(d.disbursements, modal.rows.map((r) => r.id), rows) })); afterSave(modal.side, "Transaction saved"); setModal(null); }} />
+      )}
+      {modal && modal.kind === "receipts" && (
+        <ReceiptEntryModal data={data} setData={setData} initialRows={modal.rows} onCancel={() => setModal(null)}
+          onSubmit={(rows) => { setData((d) => ({ ...d, receipts: replaceEntryRows(d.receipts, modal.rows.map((r) => r.id), rows) })); afterSave(modal.side, "Transaction saved"); setModal(null); }} />
+      )}
+      {toast && (
+        <div className="vt-toast" role="status"><Check size={15} /><span>{toast}</span>
+          <button className="modal-close" onClick={() => setToast(null)}><X size={14} /></button></div>
+      )}
     </div>
   );
 }
@@ -9819,6 +10304,41 @@ function Style() {
       .vs-check-grid .num { font-family: 'IBM Plex Mono', monospace; text-align: right; }
       .vs-check-col { font-size: 11px; font-weight: 600; text-align: right; opacity: 0.8; }
       .vs-check-causes { margin-top: 9px; font-size: 12px; line-height: 1.5; }
+      .vt-head { justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+      .vt-title { display: inline-flex; align-items: center; gap: 7px; }
+      .vt-period { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; font-size: 12px; color: var(--text-primary); }
+      .vt-monthly { margin-top: 12px; }
+      .vt-toggle { display: inline-flex; align-items: center; gap: 5px; background: none; border: none; padding: 2px 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
+      .vt-rot { transform: rotate(-90deg); }
+      .vt-mscroll { margin-top: 8px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; max-height: none; }
+      .vt-mtable td { padding: 6px 8px; color: var(--text-primary); }
+      .vt-mtable tbody tr { cursor: pointer; }
+      .vt-mtable tr.bad td { background: var(--warning-bg); }
+      .vt-mtable tr.current td { box-shadow: inset 0 0 0 9999px var(--accent-soft); }
+      .vt-mtable tr.vt-qrow td, .vt-mtable tr.vt-trow td { font-weight: 700; background: var(--table-total-bg); }
+      .vt-mtable tr.vt-qrow.bad td { background: var(--warning-bg); }
+      .vt-diff { color: var(--warning-text); font-weight: 600; display: inline-flex; align-items: center; gap: 3px; }
+      .vt-zero { color: var(--text-muted); }
+      .vt-view { padding: 4px 8px; font-size: 11px; }
+      .vt-drill { margin-top: 14px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; color: var(--text-primary); scroll-margin-top: 12px; }
+      .vt-drill-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+      .vt-drill-head h4 { margin: 0; font-size: 14px; color: var(--text-heading); }
+      .vt-side { margin-top: 12px; }
+      .vt-side-head { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 2px solid var(--border-strong); margin-bottom: 6px; }
+      .vt-sub-title { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-secondary); margin: 10px 0 4px; }
+      .vt-group { margin-bottom: 8px; scroll-margin-top: 12px; }
+      .vt-lines td { padding: 5px 6px; vertical-align: top; color: var(--text-primary); }
+      .vt-lines tr.vt-reason td { font-weight: 700; background: var(--table-header-bg); color: var(--text-heading); }
+      .vt-lines tr.vt-subtotal td { font-weight: 700; background: var(--table-total-bg); border-top: 1px solid var(--border-strong); }
+      .vt-desc { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .vt-sub { font-size: 11px; color: var(--text-secondary); }
+      .vt-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+      .vt-act { padding: 3px 7px; font-size: 11px; }
+      .vt-act:disabled { opacity: .45; cursor: not-allowed; }
+      .vt-unexplained { margin-top: 6px; font-weight: 700; color: var(--negative); }
+      .vt-empty { font-size: 12.5px; color: var(--text-secondary); padding: 8px 0; }
+      .vt-info { display: flex; align-items: center; gap: 6px; font-size: 12px; background: var(--accent-soft); border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; }
+      .vt-toast { position: fixed; right: 20px; bottom: 20px; z-index: 1000; max-width: 460px; display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border-radius: 9px; background: var(--success-bg); border: 1px solid var(--success-border); color: var(--success-text); font-size: 13px; box-shadow: var(--shadow-pop); }
       @media (max-width: 640px) { .vs-check-grid { grid-template-columns: 1fr 1fr; } }
       .vs-table thead .ewt-grp-other { background: var(--grp-other); }
       .vs-table td.ewt-detail { min-width: 120px; }
@@ -9864,7 +10384,7 @@ function Style() {
       .io-btn:disabled { opacity: 0.55; cursor: default; }
 
       .modal-overlay { position: fixed; inset: 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; z-index: 60; padding: 20px; }
-      .modal-box { background: var(--bg-surface-raised); border-radius: 12px; max-width: 620px; width: 100%; max-height: 86vh; overflow-y: auto; box-shadow: var(--shadow-pop); border: 1px solid var(--border); }
+      .modal-box { color: var(--text-primary); background: var(--bg-surface-raised); border-radius: 12px; max-width: 620px; width: 100%; max-height: 86vh; overflow-y: auto; box-shadow: var(--shadow-pop); border: 1px solid var(--border); }
       .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 22px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--white); }
       .modal-head h2 { font-family: 'Fraunces', serif; font-size: 17px; font-weight: 600; color: var(--green-deep); margin: 0; }
       .modal-close { background: none; border: none; cursor: pointer; color: var(--ink-soft); padding: 4px; border-radius: 6px; }
