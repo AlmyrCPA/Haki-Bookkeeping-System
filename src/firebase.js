@@ -2,7 +2,7 @@
 // Config values are safe to ship in the bundle (they identify the project, they
 // don't grant access); Firestore security rules are what actually gate data.
 // They're read from Vite env vars when present so a preview build can point
-// build at a different project, falling back to the committed defaults.
+// at a different project, falling back to the committed defaults.
 import { initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
 import { initializeFirestore } from "firebase/firestore";
