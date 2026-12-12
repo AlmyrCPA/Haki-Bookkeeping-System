@@ -8,11 +8,13 @@ import {
   Receipt, Wallet, ArrowDownToLine, ArrowUpFromLine, ScrollText, Scale,
   ClipboardList, TrendingUp, Landmark, Plus, Trash2, Menu, X, Info,
   ChevronDown, Save, RotateCcw, FileDown, FileUp, BarChart3, RefreshCw, Search, FileText, LogOut,
-  Settings, Check, Coins, Pencil, Undo2, Percent, Lock, UserRound,
+  Settings, Check, Coins, Pencil, Undo2, Percent, Lock, UserRound, Loader2,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import { doc, onSnapshot, setDoc } from "firebase/firestore";
 import { themeTokenCss, useTheme, useThemeColors } from "./theme";
+import { auth } from "./firebase";
+import { newWorkbook, addReportSheet, downloadWorkbook, renderTablePdf, safeFilename, nextFrame } from "./reportExport";
 import { db } from "./firebase";
 import { EmployeesRecordPage, employeeDisplayName, alphalistFieldsFromRecord, normalizeImportedEmployeeRecords } from "./tax/EmployeesRecord";
 import { Form1601CPage } from "./tax/Form1601C";
@@ -6166,6 +6168,46 @@ function ReclassModal({ data, count, currentCode, onCancel, onApply }) {
   );
 }
 
+// "Jan 1 - Mar 31 2026" for a period filter (All dates → "All dates").
+const SHORT_MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function periodRangeLabel(filter) {
+  if (!filter || filter.mode === "All") return "All dates";
+  const y = filter.year;
+  const span = (m0, m1) => `${SHORT_MONTHS[m0]} 1 - ${SHORT_MONTHS[m1]} ${monthEnd(y, m1).getDate()} ${y}`;
+  if (filter.mode === "Year") return span(0, 11);
+  if (filter.mode === "Quarter") { const ms = QUARTERS[filter.quarterIdx].months; return span(ms[0], ms[ms.length - 1]); }
+  if (filter.mode === "Month") return span(filter.monthIdx, filter.monthIdx);
+  return "";
+}
+function currentUserLabel() {
+  try { return (auth && auth.currentUser && (auth.currentUser.email || auth.currentUser.displayName)) || "Haki user"; } catch { return "Haki user"; }
+}
+function companyHeaderLines(company) {
+  const c = company || {};
+  return [c.registeredName || c.name || "Company", `TIN: ${c.tin || "—"}`, [c.addr1 || c.address, c.addr2].filter(Boolean).join(", ") || "—"];
+}
+
+// Same columns, order, rows and total as the on-screen Transaction Details table (all rows — it isn't paginated).
+const TD_EXPORT_COLUMNS = [
+  { header: "Date", type: "date" }, { header: "Source", type: "text" }, { header: "Reference", type: "text" },
+  { header: "Supplier / Customer", type: "text" }, { header: "Description", type: "text" },
+  { header: "Debit", type: "num" }, { header: "Credit", type: "num" }, { header: "Status", type: "text" },
+];
+function tdExportRows(rows) {
+  return rows.map((r) => [r.date, r.source, r.ref || "—", r.party || "—", r.desc || "—", r.debit || null, r.credit || null, r.reclassable ? "Reclassable" : "System"]);
+}
+function tdExportMeta(data, coaMap, coaCode, filter) {
+  const acct = coaMap[coaCode];
+  const acctText = acct ? `${acct.code} ${acct.name}` : coaCode;
+  const period = periodRangeLabel(filter);
+  const generated = `Generated ${new Date().toLocaleString("en-US")} by ${currentUserLabel()}`;
+  return {
+    headerLines: [...companyHeaderLines(data.company), "Transaction Details", `Period: ${period}  ·  Account: ${acctText}  ·  Source: All journals`],
+    generated,
+    base: safeFilename(`${data.company.registeredName || data.company.name || "Client"} - Transaction Details - ${acctText} - ${period}`),
+  };
+}
+
 function TransactionDetailsPage({ data, setData, postings, coaMap }) {
   const [coaCode, setCoaCode] = useState("");
   const [filter, setFilter] = usePeriodFilter();
@@ -6185,6 +6227,39 @@ function TransactionDetailsPage({ data, setData, postings, coaMap }) {
   const netMovement = round2(totals.debit - totals.credit);
   const selectableIds = rows.filter((r) => r.reclassable).map((r) => r.id);
 
+  const [busy, setBusy] = useState(null); // "xlsx" | "pdf" | null
+  const [exportMsg, setExportMsg] = useState(null);
+  const runExport = async (kind) => {
+    setBusy(kind); setExportMsg(null);
+    await nextFrame();
+    try {
+      const meta = tdExportMeta(data, coaMap, coaCode, filter);
+      const body = tdExportRows(rows);
+      if (kind === "xlsx") {
+        const wb = await newWorkbook();
+        addReportSheet(wb, "Transaction Details", {
+          headerLines: [...meta.headerLines, meta.generated], columns: TD_EXPORT_COLUMNS,
+          groups: [{ rows: body }], grandTotalLabel: "Total", labelCol: 4,
+        });
+        await downloadWorkbook(wb, meta.base + ".xlsx");
+      } else {
+        const jsPDFCtor = await withTimeout(loadJsPDF(), 10000);
+        await nextFrame();
+        const total = [null, null, null, null, "Total", round2(totals.debit), round2(totals.credit), null];
+        renderTablePdf(jsPDFCtor, {
+          headerLines: meta.headerLines, columns: TD_EXPORT_COLUMNS.map((c) => ({ ...c, width: c.type === "date" ? 20 : c.type === "num" ? 26 : undefined })),
+          rows: body, totalRow: total, footerLeft: meta.generated, filename: meta.base + ".pdf",
+        });
+      }
+    } catch (e) {
+      console.error(e);
+      setExportMsg(kind === "pdf" ? "Couldn't generate the PDF — it needs an internet connection the first time." : "Couldn't generate the Excel file.");
+    }
+    setBusy(null);
+  };
+  const exportDisabled = rows.length === 0 || !!busy;
+  const exportTip = rows.length === 0 ? "No transactions for the selected filters" : undefined;
+
   const onReclassApply = (newCode) => {
     rows.forEach((r) => { if (sel.selected.has(r.id)) reclassPosting(setData, r, newCode); });
     setReclassOpen(false);
@@ -6201,7 +6276,14 @@ function TransactionDetailsPage({ data, setData, postings, coaMap }) {
           <Field type="combo" options={acctOptions} value={coaCode} onChange={(v) => { setCoaCode(v); sel.clear(); }} />
         </div>
         <PeriodFilterBar filter={filter} setFilter={setFilter} years={getAvailableYears(data)} />
+        <div className="io-toolbar td-export">
+          <span title={exportTip}><button className="io-btn" disabled={exportDisabled} onClick={() => runExport("xlsx")}>
+            {busy === "xlsx" ? <Loader2 size={13} className="spin" /> : <FileDown size={13} />} Export to Excel</button></span>
+          <span title={exportTip}><button className="io-btn" disabled={exportDisabled} onClick={() => runExport("pdf")}>
+            {busy === "pdf" ? <Loader2 size={13} className="spin" /> : <FileDown size={13} />} Export to PDF</button></span>
+        </div>
       </div>
+      {exportMsg && <div className="import-msg error">{exportMsg}</div>}
 
       {!coaCode && <div className="empty-panel">Pick an account above to see every transaction posted to it.</div>}
 
@@ -9701,6 +9783,9 @@ function Style() {
       .td-field label { font-size: 11.5px; color: var(--ink-soft); font-weight: 500; }
       .td-field .ledger-field { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
       .td-kpi-row { margin-bottom: 16px; }
+      .td-export { margin-left: auto; }
+      .spin { animation: haki-spin 0.9s linear infinite; }
+      @keyframes haki-spin { to { transform: rotate(360deg); } }
       .td-locked { opacity: 0.5; font-size: 12px; }
       .td-tag { font-size: 10.5px; padding: 3px 8px; border-radius: 20px; font-weight: 600; }
       .td-tag.reclass { background: var(--accent-soft); color: var(--green-deep); }
