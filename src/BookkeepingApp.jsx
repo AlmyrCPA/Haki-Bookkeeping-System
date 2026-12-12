@@ -207,7 +207,7 @@ function fixAtcDefaults(atcRows) {
 }
 
 const VAT_TYPE_BOOKS = ["Purchase journal", "Sales journal"];
-const VAT_TYPE_SLSPI_FIELDS = ["Services", "Capital goods", "Other than capital goods", "Exempt", "Zero-Rated", "Exempt Sales", "Zero-Rated Sales", "Taxable Sales"];
+const VAT_TYPE_SLSPI_FIELDS = ["Services", "Capital goods", "Other than capital goods", "Exempt", "Zero-Rated", "Exempt Sales", "Zero-Rated Sales", "Taxable Sales", "Importation", "Importation – No VAT"];
 const DEFAULT_VAT_TYPES = [
   ["12% VAT on Purchases (Services)", "Purchase journal", "Services"],
   ["12% VAT on Purchases (Goods)", "Purchase journal", "Other than capital goods"],
@@ -221,6 +221,8 @@ const DEFAULT_VAT_TYPES = [
   ["0% Zero rated Sales", "Sales journal", "Zero-Rated Sales"],
   ["12% VATable Sales (Goods)", "Sales journal", "Taxable Sales"],
   ["12% VATable Sales (Services)", "Sales journal", "Taxable Sales"],
+  ["Importation", "Purchase journal", "Importation"],
+  ["Importation – No VAT", "Purchase journal", "Importation – No VAT"],
 ].map(([vatType, books, slspiField], i) => ({ id: "vt" + i, vatType, books, slspiField }));
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -447,7 +449,8 @@ function normalizeDatesInData(d) {
     ...d,
     ...(Array.isArray(d.coa) ? { coa: fillItrLineDefaults(d.coa) } : {}),
     ...(d.company ? { company: { ...emptyCompany, ...d.company } } : {}),
-    ...(Array.isArray(d.vatTypes) ? { vatTypes: fixSwappedVatTypeDefaults(d.vatTypes) } : {}),
+    ...(Array.isArray(d.vatTypes) ? { vatTypes: ensureImportationVatTypes(fixSwappedVatTypeDefaults(d.vatTypes)) } : {}),
+    ...(Array.isArray(d.importation) ? { importation: migrateImportationRows(d.importation) } : {}),
     ...(Array.isArray(d.atc) ? { atc: fixAtcDefaults(d.atc) } : {}),
     // Non-VAT companies: older rows were saved with 12% output VAT; recompute them without it.
     sales: nonVat ? fixRows(d.sales).map((r) => (num(r.outputVat) ? computeSalesRow(r, false) : r)) : fixRows(d.sales),
@@ -547,14 +550,40 @@ function computeEmployeeRow(r) {
   };
 }
 
-// Landed Cost = Dutiable Value + Customs Duty + Other BOC Charges.
-// VAT Paid on Importation = Dutiable Value × VAT Rate (matches the reference Importation Ledger).
+// Landed cost = dutiable value + customs duty + excise tax + other BOC charges.
+// VAT on importation = 12% × landed cost, unless the user typed the IEIRD figure (vatOverride).
+// Total paid to BOC = duties + excise + other charges + VAT (the dutiable value goes to the supplier).
 function computeImportationRow(r) {
-  const dutiableValue = num(r.dutiableValue), customsDuty = num(r.customsDuty), otherCharges = num(r.otherCharges);
+  const dutiableValue = num(r.dutiableValue), customsDuty = num(r.customsDuty), exciseTax = num(r.exciseTax), otherCharges = num(r.otherCharges);
   const vatRate = r.vatRate === "" || r.vatRate == null ? 0.12 : num(r.vatRate);
-  const landedCost = round2(dutiableValue + customsDuty + otherCharges);
-  const vatPaid = round2(dutiableValue * vatRate);
-  return { ...r, landedCost, vatPaid };
+  const landedCost = round2(dutiableValue + customsDuty + exciseTax + otherCharges);
+  const vatComputed = round2(landedCost * vatRate);
+  const hasOverride = r.vatOverride !== undefined && r.vatOverride !== null && r.vatOverride !== "";
+  const vatPaid = hasOverride ? round2(num(r.vatOverride)) : vatComputed;
+  const bocCharges = round2(customsDuty + exciseTax + otherCharges);
+  const totalPaidBoc = round2(bocCharges + vatPaid);
+  return { ...r, landedCost, vatComputed, vatPaid, bocCharges, totalPaidBoc };
+}
+// Rows saved before the posting change kept VAT = dutiable × rate; freeze that figure as the typed
+// VAT so the schedule doesn't move, and give them the default payment method / VAT status.
+function migrateImportationRows(rows) {
+  return (rows || []).map((r) => {
+    if (r.vatModel === 2) return r;
+    return computeImportationRow({
+      paymentMethod: "BOC paid directly", vatStatus: "VAT-registered – VAT creditable", ...r,
+      vatOverride: r.vatOverride != null && r.vatOverride !== "" ? r.vatOverride : (r.vatPaid != null ? num(r.vatPaid) : ""),
+      vatModel: 2,
+    });
+  });
+}
+const IMPORTATION_VAT_TYPES = [
+  { id: "vt-imp", vatType: "Importation", books: "Purchase journal", slspiField: "Importation" },
+  { id: "vt-imp-novat", vatType: "Importation – No VAT", books: "Purchase journal", slspiField: "Importation – No VAT" },
+];
+function ensureImportationVatTypes(vatTypes) {
+  const list = Array.isArray(vatTypes) ? vatTypes : [];
+  const missing = IMPORTATION_VAT_TYPES.filter((t) => !list.some((v) => v.vatType === t.vatType));
+  return missing.length ? [...list, ...missing] : list;
 }
 
 // Straight-line depreciation, the standard method for simple bookkeeping. Accumulated depreciation
@@ -764,7 +793,27 @@ const PETTY_COLS = [
   { header: "Remarks", field: "remarks" },
 ];
 
+const IMPORTATION_COLS = [
+  { header: "BOC Payment Date (MM/DD/YYYY)", field: "date" },
+  { header: "Import Entry No.", field: "importEntryNo" },
+  { header: "Foreign Supplier", field: "supplier" },
+  { header: "Country of Origin", field: "countryOrigin" },
+  { header: "Description of Goods", field: "desc" },
+  { header: "BOC OR / eSOA No.", field: "orNo" },
+  { header: "Payment Method", field: "paymentMethod" },
+  { header: "Pay From Account Code", field: "payFromCode" },
+  { header: "Check / Ref No.", field: "checkNo" },
+  { header: "Broker", field: "broker" },
+  { header: "Broker SOA No.", field: "brokerSoaNo" },
+  { header: "VAT Status", field: "vatStatus" },
+  { header: "Dutiable Value (PHP)", field: "dutiableValue", type: "number" },
+  { header: "Customs Duty", field: "customsDuty", type: "number" },
+  { header: "Excise Tax", field: "exciseTax", type: "number" },
+  { header: "Other BOC Charges", field: "otherCharges", type: "number" },
+  { header: "VAT on Importation (blank = 12% of landed cost)", field: "vatOverride", type: "number" },
+];
 const JOURNAL_SHEETS = {
+  importation: { title: "Importation Ledger", cols: IMPORTATION_COLS, dataKey: "importation" },
   sales: { title: "Sales Journal", cols: SALES_COLS, dataKey: "sales" },
   purchases: { title: "Purchase Journal", cols: PURCHASE_COLS, dataKey: "purchases" },
   disbursements: { title: "Cash Disbursements", cols: DISB_COLS, dataKey: "disbursements" },
@@ -842,6 +891,8 @@ const TEMPLATE_FIXED_LISTS = {
   "SLSPI Field": VAT_TYPE_SLSPI_FIELDS,
   "Asset Status": ASSET_STATUSES,
   "EWT Group": EWT_GROUPS,
+  "Import Payment Method": ["BOC paid directly", "Paid through broker"],
+  "Import VAT Status": ["VAT-registered – VAT creditable", "VAT not creditable"],
 };
 
 // field -> dropdown source. { list: "<key in TEMPLATE_FIXED_LISTS>" } | { sheet, col }
@@ -850,6 +901,7 @@ const JOURNAL_TEMPLATE_DROPDOWNS = {
   purchases: { supplier: { sheet: "Suppliers Master", col: "B" }, itemCode: { sheet: "Item Record", col: "A" }, vatType: { sheet: "VAT Type", col: "A" }, atc: { sheet: "ATC Reference", col: "A" }, terms: { list: "Terms" }, coaCode: { sheet: "Chart of Accounts", col: "D" }, bankAccount: { list: "Bank Account" } },
   disbursements: { vendor: { sheet: "Suppliers Master", col: "B" }, atc: { sheet: "ATC Reference", col: "A" }, bankAccount: { list: "Bank Account" }, coaCode: { sheet: "Chart of Accounts", col: "D" } },
   receipts: { atc: { sheet: "ATC Reference", col: "A" }, bankAccount: { list: "Bank Account" }, coaCode: { sheet: "Chart of Accounts", col: "D" } },
+  importation: { paymentMethod: { list: "Import Payment Method" }, vatStatus: { list: "Import VAT Status" }, broker: { sheet: "Suppliers Master", col: "B" }, payFromCode: { sheet: "Chart of Accounts", col: "A" } },
   generaljournal: { account: { sheet: "Chart of Accounts", col: "D" } },
   pettycash: { bankAccount: { list: "Bank Account" }, coaCode: { sheet: "Chart of Accounts", col: "D" } },
   fixedassets: { assetAccount: { sheet: "Chart of Accounts", col: "D" }, accumDepAccount: { sheet: "Chart of Accounts", col: "D" }, depExpenseAccount: { sheet: "Chart of Accounts", col: "D" }, status: { list: "Asset Status" } },
@@ -1067,6 +1119,18 @@ async function importJournalExcel(journalKey, file, data) {
       if (!r.coaCode) r.coaCode = "6170";
       return computeDisbRow(r);
     });
+  } else if (journalKey === "importation") {
+    // Each confirmed row gets its linked CDJ / PJ entry through applyImportation (see the ledger page).
+    const used = new Set((data.importation || []).map((x) => String(x.importEntryNo || "").trim().toLowerCase()));
+    newRows = rawRows.filter((r) => r.importEntryNo && !used.has(String(r.importEntryNo).trim().toLowerCase())).map((r) => {
+      const base = blankImportation(data);
+      const out = { ...base, ...r, id: uid(), date: toMDY(r.date), vatModel: 2 };
+      out.paymentMethod = /broker/i.test(r.paymentMethod || "") ? "Paid through broker" : "BOC paid directly";
+      out.vatStatus = /not/i.test(r.vatStatus || "") ? "VAT not creditable" : base.vatStatus;
+      out.payFromCode = r.payFromCode || base.payFromCode;
+      out.vatOverride = num(r.vatOverride) ? round2(num(r.vatOverride)) : "";
+      return computeImportationRow(out);
+    });
   } else if (journalKey === "pettycash") {
     // Imported lines always arrive as Drafts: nothing here creates a disbursement or a pettyCashId link.
     const names = pettySupplierNames(data);
@@ -1212,6 +1276,7 @@ const PREVIEW_EXTRA_COLS = {
   purchases: [["inputVat", "Input VAT"], ["total", "Total"], ["ewt", "EWT"], ["net", "Net Amount"]],
   disbursements: [["ewt", "EWT"], ["net", "Net Amount"]],
   receipts: [["net", "Net Amount"]],
+  importation: [["landedCost", "Landed Cost"], ["vatPaid", "VAT"], ["totalPaidBoc", "Total Paid to BOC"]],
   fixedassets: [["monthlyDep", "Monthly Dep."], ["accumulatedDep", "Accum. Dep."], ["bookValue", "Book Value"]],
   form2307: [["atcRate", "Rate"], ["cwt", "CWT"]],
   employees: [["pGross", "Gross (Present)"], ["totalTaxableComp", "Total Taxable Comp."], ["taxDue", "Tax Due"]],
@@ -1333,6 +1398,13 @@ function buildExportTable(journalKey, rows, coaByCode) {
     const t = rows.reduce((a, r) => ({ amount: a.amount + num(r.amount), ewt: a.ewt + num(r.ewt), net: a.net + num(r.net) }), { amount: 0, ewt: 0, net: 0 });
     const totalsRow = ["", "", "", "", "", "", "TOTALS", fmtPlain(t.amount), fmtPlain(t.ewt), fmtPlain(t.net), "", ""];
     return { headers, body, totalsRow, numericCols: [7,8,9] };
+  }
+  if (journalKey === "importation") {
+    const headers = ["BOC Payment Date","Import Entry No.","Foreign Supplier","Country","Description","BOC OR/eSOA","Payment Method","Pay From / Broker","VAT Status","Dutiable Value","Customs Duty","Excise Tax","Other Charges","Landed Cost","VAT","Total Paid to BOC","Linked Entry"];
+    const body = rows.map((r0) => { const r = computeImportationRow(r0); return [r.date, r.importEntryNo, r.supplier, r.countryOrigin, r.desc, r.orNo, r.paymentMethod, r.paymentMethod === "Paid through broker" ? r.broker : acctLabel(r.payFromCode), r.vatStatus, fmtPlain(r.dutiableValue), fmtPlain(r.customsDuty), fmtPlain(r.exciseTax), fmtPlain(r.otherCharges), fmtPlain(r.landedCost), fmtPlain(r.vatPaid), fmtPlain(r.totalPaidBoc), r.journalType ? `${r.journalType === "purchases" ? "PJ" : r.journalType === "generaljournal" ? "GJ" : "CDJ"} ${r.journalRef || ""}`.trim() : "Not posted"]; });
+    const t = rows.map(computeImportationRow).reduce((a, r) => ({ dv: a.dv + num(r.dutiableValue), cd: a.cd + num(r.customsDuty), ex: a.ex + num(r.exciseTax), oc: a.oc + num(r.otherCharges), lc: a.lc + num(r.landedCost), vat: a.vat + num(r.vatPaid), boc: a.boc + num(r.totalPaidBoc) }), { dv: 0, cd: 0, ex: 0, oc: 0, lc: 0, vat: 0, boc: 0 });
+    const totalsRow = ["", "", "", "", "", "", "", "", "TOTALS", fmtPlain(t.dv), fmtPlain(t.cd), fmtPlain(t.ex), fmtPlain(t.oc), fmtPlain(t.lc), fmtPlain(t.vat), fmtPlain(t.boc), ""];
+    return { headers, body, totalsRow, numericCols: [9,10,11,12,13,14,15] };
   }
   if (journalKey === "pettycash") {
     // `status` is derived by the page (Draft / Posted) and exported only, never imported.
@@ -1680,7 +1752,7 @@ function buildPostings(data) {
     if (!r.date || !num(r.amount)) return;
     push(r.date, r.coaCode || "6170", num(r.amount), 0, "Cash Disbursements", r.cvNo, "disbursements", r.id, null, true, r.vendor, r.desc);
     push(r.date, "2300", 0, num(r.ewt), "Cash Disbursements", r.cvNo, "disbursements", r.id, null, false, r.vendor, r.desc);
-    const bankCode = r.bankAccount === "Cash in Bank" ? "1010" : "1000";
+    const bankCode = r.payFromCode || (r.bankAccount === "Cash in Bank" ? "1010" : "1000");
     push(r.date, bankCode, 0, num(r.net), "Cash Disbursements", r.cvNo, "disbursements", r.id, null, false, r.vendor, r.desc);
   });
 
@@ -2088,6 +2160,16 @@ function DelBtn({ onClick }) {
   return <button onClick={onClick} className="del-btn" title="Delete row"><Trash2 size={13} /></button>;
 }
 
+function DelBtnLocked({ title }) {
+  return <button className="del-btn" disabled title={title} style={{ opacity: 0.35, cursor: "not-allowed" }}><Trash2 size={14} /></button>;
+}
+// "From Importation Ledger – {Import Entry No.}" with a link back to the ledger.
+function ImportationBadge({ row, onNavigate }) {
+  return (
+    <button type="button" className="td-tag system imp-badge" title="Amounts come from the Importation Ledger — click to edit there"
+      onClick={() => onNavigate && onNavigate("importation")}>From Importation Ledger – {row.importEntryNo || "—"}</button>
+  );
+}
 function EditBtn({ onClick, disabled, title }) {
   return <button onClick={onClick} className="edit-btn" disabled={disabled} title={title || "Edit in form (all fields, add lines)"}><Pencil size={13} /></button>;
 }
@@ -2517,8 +2599,8 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "atc" && <AtcReferencePage data={data} setData={guardedSetData} />}
           {page === "vattypes" && <VatTypesPage data={data} setData={guardedSetData} />}
           {page === "sales" && <SalesPage data={data} setData={guardedSetData} />}
-          {page === "purchases" && <PurchasesPage data={data} setData={guardedSetData} />}
-          {page === "disbursements" && <DisbursementsPage data={data} setData={guardedSetData} />}
+          {page === "purchases" && <PurchasesPage data={data} setData={guardedSetData} onNavigate={setPage} />}
+          {page === "disbursements" && <DisbursementsPage data={data} setData={guardedSetData} onNavigate={setPage} />}
           {page === "receipts" && <ReceiptsPage data={data} setData={guardedSetData} />}
           {page === "generaljournal" && <GeneralJournalPage data={data} setData={guardedSetData} />}
           {page === "pettycash" && <PettyCashPage data={data} setData={guardedSetData} />}
@@ -2533,7 +2615,7 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "balance" && <BalanceSheetPage data={data} postings={postings} coaMap={coaMap} />}
           {page === "apaging" && <AgingReportPage data={data} side="AP" />}
           {page === "araging" && <AgingReportPage data={data} side="AR" />}
-          {page === "importation" && <ImportationLedgerPage data={data} setData={guardedSetData} />}
+          {page === "importation" && <ImportationLedgerPage data={data} setData={guardedSetData} onNavigate={setPage} />}
           {page === "slspi" && <SLSPIPage data={data} />}
           {page === "qap" && <QAPPage data={data} />}
           {page === "sawt" && <SAWTPage data={data} />}
@@ -2975,6 +3057,7 @@ function CompanyPage({ data, setData, saveState }) {
           {saving ? "Saving…" : "Save changes"}
         </button>
       </div>
+      <ImportationSettingsCard data={data} setData={setData} />
     </div>
   );
 }
@@ -3362,7 +3445,7 @@ function PurchaseEntryModal({ data, setData, initialRows, onCancel, onSubmit }) 
     ? { date: first.date, invNo: stripLineRefSuffix(first.invNo), supplier: first.supplier, tin: first.tin, address: first.address, terms: first.terms, bankAccount: first.bankAccount }
     : { date: todayMDY(), invNo: "", supplier: "", tin: "", address: "", terms: "Cash", bankAccount: "Cash on Hand" });
   const [lines, setLines] = useState(editing
-    ? initialRows.map((r) => ({ id: r.id, itemCode: r.itemCode, desc: r.desc, vatType: r.vatType, atc: r.atc, atcRate: r.atcRate, vatable: r.vatable, nonvat: r.nonvat, coaCode: r.coaCode }))
+    ? initialRows.map((r) => ({ id: r.id, itemCode: r.itemCode, desc: r.desc, vatType: r.vatType, atc: r.atc, atcRate: r.atcRate, vatable: r.vatable, nonvat: r.nonvat, coaCode: r.coaCode, importEntryNo: r.importEntryNo || "" }))
     : [mkPurchaseLine()]);
   const setHeader = (k, val) => setH((p) => ({ ...p, [k]: val }));
   const updateLine = (id, patch) => setLines((ls) => ls.map((l) => l.id === id ? { ...l, ...patch } : l));
@@ -3410,7 +3493,7 @@ function PurchaseEntryModal({ data, setData, initialRows, onCancel, onSubmit }) 
     date: h.date, invNo: lineRef(h.invNo, i, n),
     supplier: h.supplier, tin: h.tin, address: h.address, terms: h.terms, bankAccount: h.bankAccount,
     itemCode: l.itemCode, desc: l.desc, vatType: l.vatType, atc: l.atc, atcRate: num(l.atcRate),
-    vatable: num(l.vatable), nonvat: num(l.nonvat), coaCode: l.coaCode,
+    vatable: num(l.vatable), nonvat: num(l.nonvat), coaCode: l.coaCode, importEntryNo: l.importEntryNo || "",
   })));
 
   return (
@@ -3443,6 +3526,7 @@ function PurchaseEntryModal({ data, setData, initialRows, onCancel, onSubmit }) 
                 <LabeledField label="Rate"><ReadCell align="center">{l.atc ? `${round2(num(l.atcRate) * 100)}%` : "—"}</ReadCell></LabeledField>
                 <LabeledField label="VATable"><Field type="number" align="right" value={l.vatable} onChange={(x) => updateLine(l.id, { vatable: x })} /></LabeledField>
                 <LabeledField label="Non-VAT"><Field type="number" align="right" value={l.nonvat} onChange={(x) => updateLine(l.id, { nonvat: x })} /></LabeledField>
+                <LabeledField label="Import Entry No. (optional)" wide><Field value={l.importEntryNo} onChange={(x) => updateLine(l.id, { importEntryNo: x })} placeholder="Links this cost to a shipment" /></LabeledField>
               </div>
               <div className="ml-line-foot">Input VAT {fmt(c.inputVat)} · Line total {fmt(c.total)} · EWT {fmt(c.ewt)} · Net {fmt(c.net)}</div>
             </div>
@@ -3472,7 +3556,7 @@ function DisbEntryModal({ data, setData, initialRows, onCancel, onSubmit }) {
     ? { date: first.date, tin: first.tin, vendor: first.vendor, cvNo: stripLineRefSuffix(first.cvNo), bankAccount: first.bankAccount }
     : { date: todayMDY(), tin: "", vendor: "", cvNo: "", bankAccount: "Cash on Hand" });
   const [lines, setLines] = useState(editing
-    ? initialRows.map((r) => ({ id: r.id, desc: r.desc, atc: r.atc, atcRate: r.atcRate, amount: r.amount, coaCode: r.coaCode, appliedToPurchaseId: r.appliedToPurchaseId || "" }))
+    ? initialRows.map((r) => ({ id: r.id, desc: r.desc, atc: r.atc, atcRate: r.atcRate, amount: r.amount, coaCode: r.coaCode, appliedToPurchaseId: r.appliedToPurchaseId || "", importEntryNo: r.importEntryNo || "" }))
     : [mkDisbLine()]);
   const setHeader = (k, val) => setH((p) => ({ ...p, [k]: val }));
   const updateLine = (id, patch) => setLines((ls) => ls.map((l) => l.id === id ? { ...l, ...patch } : l));
@@ -3506,7 +3590,7 @@ function DisbEntryModal({ data, setData, initialRows, onCancel, onSubmit }) {
   const handleSubmit = () => onSubmit(expandEntryLines(lines, initialRows, (l, i, n) => computeDisbRow({
     date: h.date, tin: h.tin, vendor: h.vendor, bankAccount: h.bankAccount, cvNo: lineRef(h.cvNo, i, n),
     desc: l.desc, atc: l.atc, atcRate: num(l.atcRate), amount: num(l.amount), coaCode: l.coaCode,
-    appliedToPurchaseId: l.appliedToPurchaseId || "",
+    appliedToPurchaseId: l.appliedToPurchaseId || "", importEntryNo: l.importEntryNo || "",
   })));
 
   return (
@@ -3534,6 +3618,7 @@ function DisbEntryModal({ data, setData, initialRows, onCancel, onSubmit }) {
                 <LabeledField label="ATC"><Field type="combo" options={atcOptions} value={l.atc} onChange={(x) => onLineAtc(l.id, x)} /></LabeledField>
                 <LabeledField label="Rate"><ReadCell align="center">{l.atc ? `${round2(num(l.atcRate) * 100)}%` : "—"}</ReadCell></LabeledField>
                 <LabeledField label="Amount"><Field type="number" align="right" value={l.amount} onChange={(x) => updateLine(l.id, { amount: x })} /></LabeledField>
+                <LabeledField label="Import Entry No. (optional)" wide><Field value={l.importEntryNo} onChange={(x) => updateLine(l.id, { importEntryNo: x })} placeholder="Links this cost to a shipment" /></LabeledField>
                 {(invoiceOptions.length > 1 || l.appliedToPurchaseId) && (
                   <LabeledField label="Applied to Invoice" wide><Field type="combo" options={openInvoiceOptions(AGING_SIDES.AP, data, h.vendor, l.appliedToPurchaseId)} value={l.appliedToPurchaseId} onChange={(x) => updateLine(l.id, { appliedToPurchaseId: x })} /></LabeledField>
                 )}
@@ -4098,7 +4183,7 @@ function SalesPage({ data, setData }) {
 
 /* ============================== PURCHASE JOURNAL ============================== */
 
-function PurchasesPage({ data, setData }) {
+function PurchasesPage({ data, setData, onNavigate }) {
   const acctOptions = data.coa.filter((a) => ["Cost of Sales","Expense","Asset"].includes(a.type)).map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
   const suppNames = data.suppliers.map((s) => s.name).filter(Boolean);
@@ -4138,7 +4223,7 @@ function PurchasesPage({ data, setData }) {
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const onDeleteSelected = () => setConfirmDeleteOpen(true);
   const confirmDeleteSelected = () => {
-    setData((d) => ({ ...d, purchases: d.purchases.filter((r) => !sel.selected.has(r.id)) }));
+    setData((d) => ({ ...d, purchases: d.purchases.filter((r) => !sel.selected.has(r.id) || r.importationId) }));
     sel.clear();
     setConfirmDeleteOpen(false);
   };
@@ -4210,20 +4295,22 @@ function PurchasesPage({ data, setData }) {
                   <td><Field value={r.tin} onChange={(v) => update(r.id, { tin: v })} /></td>
                   <td><Field value={r.address} onChange={(v) => update(r.id, { address: v })} /></td>
                   <td><Field type="combo" options={itemOptions} value={r.itemCode} onChange={(v) => onItemCode(r.id, v)} /></td>
-                  <td><Field value={r.desc} onChange={(v) => update(r.id, { desc: v })} /></td>
-                  <td><Field type="combo" options={vatTypeOptions} value={r.vatType} onChange={(v) => update(r.id, { vatType: v })} /></td>
-                  <td><Field type="combo" options={atcOptions} value={r.atc} onChange={(v) => onAtc(r.id, v)} /></td>
+                  <td>{r.importationId
+                    ? <div className="pc-desc-cell"><Field value={r.desc} onChange={(v) => update(r.id, { desc: v })} /><ImportationBadge row={r} onNavigate={onNavigate} /></div>
+                    : <Field value={r.desc} onChange={(v) => update(r.id, { desc: v })} />}</td>
+                  <td><Field type="combo" options={vatTypeOptions} value={r.vatType} onChange={(v) => update(r.id, { vatType: v })} disabled={!!r.importationId} /></td>
+                  <td><Field type="combo" options={atcOptions} value={r.atc} onChange={(v) => onAtc(r.id, v)} disabled={!!r.importationId} /></td>
                   <td><ReadCell align="center">{r.atc ? `${round2(num(r.atcRate) * 100)}%` : "—"}</ReadCell></td>
-                  <td><Field type="number" align="right" value={r.vatable} onChange={(v) => update(r.id, { vatable: v })} /></td>
-                  <td><Field type="number" align="right" value={r.nonvat} onChange={(v) => update(r.id, { nonvat: v })} /></td>
+                  <td><Field type="number" align="right" value={r.vatable} onChange={(v) => update(r.id, { vatable: v })} disabled={!!r.importationId} /></td>
+                  <td><Field type="number" align="right" value={r.nonvat} onChange={(v) => update(r.id, { nonvat: v })} disabled={!!r.importationId} /></td>
                   <td><ReadCell align="right">{fmt(r.inputVat)}</ReadCell></td>
                   <td><ReadCell align="right">{fmt(r.total)}</ReadCell></td>
                   <td><ReadCell align="right">{fmt(r.ewt)}</ReadCell></td>
                   <td><ReadCell align="right">{fmt(r.net)}</ReadCell></td>
-                  <td><Field type="select" options={TERMS} value={r.terms} onChange={(v) => update(r.id, { terms: v })} /></td>
-                  <td><Field type="combo" options={acctOptions} value={r.coaCode} onChange={(v) => update(r.id, { coaCode: v })} /></td>
-                  <td><Field type="select" options={BANK_ACCOUNTS} value={r.bankAccount} onChange={(v) => update(r.id, { bankAccount: v })} disabled={r.terms === "Credit"} /></td>
-                  <td className="text-center"><span className="row-actions"><EditBtn onClick={() => setEditRows(findEntryGroup(data.purchases, r, "invNo", "supplier"))} /><DelBtn onClick={() => onDelete(r.id)} /></span></td>
+                  <td><Field type="select" options={TERMS} value={r.terms} onChange={(v) => update(r.id, { terms: v })} disabled={!!r.importationId} /></td>
+                  <td><Field type="combo" options={acctOptions} value={r.coaCode} onChange={(v) => update(r.id, { coaCode: v })} disabled={!!r.importationId} /></td>
+                  <td><Field type="select" options={BANK_ACCOUNTS} value={r.bankAccount} onChange={(v) => update(r.id, { bankAccount: v })} disabled={r.terms === "Credit" || !!r.importationId} /></td>
+                  <td className="text-center"><span className="row-actions"><EditBtn disabled={!!r.importationId} title={r.importationId ? "From the Importation Ledger — edit it there" : undefined} onClick={() => setEditRows(findEntryGroup(data.purchases, r, "invNo", "supplier"))} />{r.importationId ? <DelBtnLocked title="Delete it from the Importation Ledger" /> : <DelBtn onClick={() => onDelete(r.id)} />}</span></td>
                 </tr>
               ))}
             </tbody>
@@ -4265,7 +4352,7 @@ function PurchasesPage({ data, setData }) {
 
 /* ============================== CASH DISBURSEMENTS ============================== */
 
-function DisbursementsPage({ data, setData }) {
+function DisbursementsPage({ data, setData, onNavigate }) {
   const acctOptions = data.coa.filter((a) => a.type === "Expense" || a.type === "Asset" || a.type === "Liability").map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
   const suppOptions = data.suppliers.map((s) => s.name).filter(Boolean);
@@ -4296,7 +4383,7 @@ function DisbursementsPage({ data, setData }) {
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const onDeleteSelected = () => setConfirmDeleteOpen(true);
   const confirmDeleteSelected = () => {
-    setData((d) => ({ ...d, disbursements: d.disbursements.filter((r) => !sel.selected.has(r.id)) }));
+    setData((d) => ({ ...d, disbursements: d.disbursements.filter((r) => !sel.selected.has(r.id) || r.importationId) }));
     sel.clear();
     setConfirmDeleteOpen(false);
   };
@@ -4354,19 +4441,21 @@ function DisbursementsPage({ data, setData }) {
                   <td><Field value={r.cvNo} onChange={(v) => update(r.id, { cvNo: v })} placeholder="CV-001" /></td>
                   <td>{r.pettyCashId
                     ? <div className="pc-desc-cell"><Field value={r.desc} onChange={(v) => update(r.id, { desc: v })} /><span className="td-tag system" title="Posted from the Petty Cash Journal">Petty cash</span></div>
+                    : r.importationId
+                    ? <div className="pc-desc-cell"><Field value={r.desc} onChange={(v) => update(r.id, { desc: v })} /><ImportationBadge row={r} onNavigate={onNavigate} /></div>
                     : <Field value={r.desc} onChange={(v) => update(r.id, { desc: v })} />}</td>
-                  <td><Field type="combo" options={atcOptions} value={r.atc} onChange={(v) => onAtc(r.id, v)} /></td>
+                  <td><Field type="combo" options={atcOptions} value={r.atc} onChange={(v) => onAtc(r.id, v)} disabled={!!r.importationId} /></td>
                   <td><ReadCell align="center">{r.atc ? `${round2(num(r.atcRate) * 100)}%` : "—"}</ReadCell></td>
-                  <td><Field type="number" align="right" value={r.amount} onChange={(v) => update(r.id, { amount: v })} /></td>
+                  <td><Field type="number" align="right" value={r.amount} onChange={(v) => update(r.id, { amount: v })} disabled={!!r.importationId} /></td>
                   <td><ReadCell align="right">{fmt(r.ewt)}</ReadCell></td>
                   <td><ReadCell align="right">{fmt(r.net)}</ReadCell></td>
-                  <td><Field type="select" options={BANK_ACCOUNTS} value={r.bankAccount} onChange={(v) => update(r.id, { bankAccount: v })} /></td>
-                  <td><Field type="combo" options={acctOptions} value={r.coaCode} onChange={(v) => update(r.id, { coaCode: v })} /></td>
+                  <td><Field type="select" options={BANK_ACCOUNTS} value={r.bankAccount} onChange={(v) => update(r.id, { bankAccount: v })} disabled={!!r.importationId} /></td>
+                  <td><Field type="combo" options={acctOptions} value={r.coaCode} onChange={(v) => update(r.id, { coaCode: v })} disabled={!!r.importationId} /></td>
                   <td><Field type="combo" options={openInvoiceOptions(AGING_SIDES.AP, data, r.vendor, r.appliedToPurchaseId)} value={r.appliedToPurchaseId || ""} onChange={(v) => update(r.id, { appliedToPurchaseId: v })} /></td>
                   <td className="text-center"><span className="row-actions">
-                    <EditBtn disabled={!!r.pettyCashId} title={r.pettyCashId ? "Posted from the Petty Cash Journal — edit it there" : undefined}
+                    <EditBtn disabled={!!r.pettyCashId || !!r.importationId} title={r.pettyCashId ? "Posted from the Petty Cash Journal — edit it there" : r.importationId ? "From the Importation Ledger — edit it there" : undefined}
                       onClick={() => setEditRows(findEntryGroup(data.disbursements, r, "cvNo", "vendor"))} />
-                    <DelBtn onClick={() => onDelete(r.id)} /></span></td>
+                    {r.importationId ? <DelBtnLocked title="Delete it from the Importation Ledger" /> : <DelBtn onClick={() => onDelete(r.id)} />}</span></td>
                 </tr>
               ))}
             </tbody>
@@ -5333,6 +5422,7 @@ function aggregateVatByYear(data) {
     m[key + "Base"] += num(r.vatable) + num(r.nonvat); m[key + "Vat"] += num(r.inputVat);
   });
   (data.importation || []).forEach((r) => {
+    if (r.vatStatus === "VAT not creditable") return; // not creditable: the VAT is part of cost, not input VAT
     const m = bucket(r.date); if (!m) return;
     m.impBase += num(r.dutiableValue); m.impVat += num(r.vatPaid);
   });
@@ -5701,8 +5791,7 @@ function vatTieOutLines(data, postings, start, end) {
   (data.importation || []).forEach((r) => {
     const v = num(r.vatPaid);
     if (!v || !inP(r.date) || r.vatStatus === "VAT not creditable") return;
-    const key = r.journalEntryId ? `${r.journalType}:${r.journalEntryId}` : "importation:" + r.id;
-    get("input", key, { date: r.date, source: "Importation Ledger", ref: r.importEntryNo, party: r.supplier, tin: "", vatType: "Importation", journalKey: "importation", rowId: r.id, importationId: r.id }).sched += v;
+    get("input", "importation:" + r.id, { date: r.date, source: "Importation Ledger", ref: r.importEntryNo, party: r.supplier, tin: "", vatType: "Importation", journalKey: "importation", rowId: r.id, importationId: r.id }).sched += v;
   });
   (data.generalJournal || []).forEach((jv) => {
     // Posted credit memos are schedule transactions, not manual entries (see Credit Memos).
@@ -5713,12 +5802,16 @@ function vatTieOutLines(data, postings, start, end) {
       if (v) get("output", "generaljournal:" + jv.id, { date: jv.date, source: "Credit Memo", ref: jv.creditMemoNo || jv.jvNo, party: jv.customer || "", tin: jv.customerTin || "", vatType: (l.vatType || ""), journalKey: "generaljournal", rowId: jv.id, creditMemoId: jv.creditMemoId, origInvoice: jv.origInvoiceNo }).sched += v;
     });
   });
+  const importLink = {};
+  ["purchases", "disbursements"].forEach((k) => (data[k] || []).forEach((x) => { if (x.importationId) importLink[k + ":" + x.id] = x.importationId; }));
+  (data.generalJournal || []).forEach((jv) => { if (jv.importationId && !jv.receiptOfGoods) importLink["generaljournal:" + jv.id] = jv.importationId; });
   postings.forEach((p) => {
     if ((p.code !== "2200" && p.code !== "1400") || !inP(p.date)) return;
     const side = p.code === "2200" ? "output" : "input";
     const amt = side === "output" ? p.credit - p.debit : p.debit - p.credit;
     // A linked importation entry carries the importation's key, so its 1400 line matches the ledger row.
     let key = p.journalKey + ":" + p.rowId;
+    if (side === "input" && importLink[key]) key = "importation:" + importLink[key];
     const it = get(side, key, { date: p.date, source: p.source, ref: p.ref, party: p.party, desc: p.desc, journalKey: p.journalKey, rowId: p.rowId });
     it.gl += amt; it.glDebit += p.debit; it.glCredit += p.credit;
     if (!it.desc) it.desc = p.desc;
@@ -5886,14 +5979,11 @@ function VatTieOut({ data, setData, postings, sched, year, onNavigate }) {
       onSubmit: (jv) => { setData((d) => ({ ...d, generalJournal: [...d.generalJournal, jv] })); afterSave(side); setModal(null); setSel(new Set()); },
     });
   };
+  // Same create-linked-entry function the Importation Ledger uses (CDJ, or PJ through a broker).
   const openPostImportation = (l) => {
     const r = (data.importation || []).find((x) => x.id === l.rowId);
-    setModal({
-      kind: "gj", title: "Post importation VAT to the GL", submitLabel: "Post", side: "input",
-      initial: { date: r ? r.date : endMDY, particulars: `Importation VAT – Importation Ledger ref ${l.ref || ""}`,
-        lines: [{ account: "1400", debit: round2(l.diff), credit: 0 }, { account: "", debit: 0, credit: 0 }] },
-      onSubmit: (jv) => { setData((d) => ({ ...d, generalJournal: [...d.generalJournal, jv] })); afterSave("input"); setModal(null); },
-    });
+    if (!r) return;
+    setModal({ kind: "importation", row: r, side: "input" });
   };
   const openEditGj = (l) => {
     const jv = data.generalJournal.find((x) => x.id === l.rowId);
@@ -6116,6 +6206,10 @@ function VatTieOut({ data, setData, postings, sched, year, onNavigate }) {
       {modal && modal.kind === "gj" && (
         <JournalVoucherModal data={data} initial={modal.initial} title={modal.title} submitLabel={modal.submitLabel}
           onCancel={() => setModal(null)} onSubmit={modal.onSubmit} />
+      )}
+      {modal && modal.kind === "importation" && (
+        <ImportationEntryModal data={data} initial={modal.row} onCancel={() => setModal(null)}
+          onSubmit={(row) => { setData((d) => applyImportation(d, row)); afterSave("input", "Importation posted"); setModal(null); }} />
       )}
       {modal && modal.kind === "confirm" && (
         <ConfirmModal title={modal.title} message={modal.message} confirmLabel={modal.confirmLabel} onCancel={() => setModal(null)} onConfirm={modal.onConfirm} />
@@ -8069,131 +8163,535 @@ function ReliefCompanyWarning({ filingDetails, needAddr }) {
 
 /* ============================== IMPORTATION LEDGER ============================== */
 
-function ImportationEntryModal({ data, onCancel, onSubmit }) {
+// ---------- Importation Ledger: posting to the books (CDJ when BOC is paid directly, PJ through a broker) ----------
+// The ledger row keeps the import details; the linked CDJ / PJ entry carries the posting. The link is
+// two-way: importationId on the journal rows, journalType + journalEntryId on the ledger row.
+
+const IMP_PAY_DIRECT = "BOC paid directly";
+const IMP_PAY_BROKER = "Paid through broker";
+const IMP_VAT_CREDITABLE = "VAT-registered – VAT creditable";
+const IMP_VAT_NOT_CREDITABLE = "VAT not creditable";
+const IMP_VT_IMPORT = "Importation";
+const IMP_VT_NO_VAT = "Importation – No VAT";
+
+// Cash / bank accounts a BOC payment can come from: COA assets named like cash or bank.
+function cashBankOptions(data) {
+  return (data.coa || []).filter((a) => a.type === "Asset" && /cash|bank|petty/i.test(a.name || ""))
+    .map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
+}
+function findGitAccount(data) {
+  const a = (data.coa || []).find((x) => /goods\s+in\s+transit/i.test(x.name || ""));
+  return a ? a.code : "";
+}
+function importationSettings(data) {
+  const s = data.importSettings || {};
+  const inv = (data.coa || []).find((a) => /^inventor/i.test(a.name || ""));
+  return {
+    gitAccount: s.gitAccount || findGitAccount(data) || (inv ? inv.code : "1300"),
+    inventoryAccount: s.inventoryAccount || (inv ? inv.code : "1300"),
+    inputVatAccount: s.inputVatAccount || "1400",
+    payFromCode: s.payFromCode || "1010",
+  };
+}
+const bankNameForCode = (code) => (code === "1000" ? "Cash on Hand" : "Cash in Bank");
+
+function importationParticulars(r) {
+  return ["Importation", r.importEntryNo, r.supplier, r.desc].filter(Boolean).join(" – ");
+}
+
+// Builds the linked CDJ or PJ rows for an Importation Ledger row. prevRows (same entry, same type)
+// keep their ids, Check/Ref No. and memo, which stay editable in the journal.
+function buildImportationJournalRows(data, row, entryId, prevRows) {
+  const r = computeImportationRow(row);
+  const cfg = importationSettings(data);
+  const creditable = r.vatStatus !== IMP_VAT_NOT_CREDITABLE;
+  const debitAcct = r.debitAccount || cfg.gitAccount;
+  const costAmt = round2(r.bocCharges + (creditable ? 0 : r.vatPaid));
+  const parts = [{ coaCode: debitAcct, amount: costAmt, vatType: IMP_VT_NO_VAT, desc: importationParticulars(r) }];
+  if (creditable && r.vatPaid) parts.push({ coaCode: cfg.inputVatAccount, amount: r.vatPaid, vatType: IMP_VT_IMPORT, desc: `Input VAT on importation – ${r.importEntryNo || ""}`.trim() });
+  const n = parts.length;
+  const prev = prevRows || [];
+  const link = { importationId: r.id, importEntryNo: r.importEntryNo || "", entryId };
+  if (r.paymentMethod === IMP_PAY_BROKER) {
+    const broker = (data.suppliers || []).find((s) => s.name === r.broker) || {};
+    const ref = r.brokerSoaNo || r.orNo || "";
+    return { journalType: "purchases", rows: parts.map((p, i) => computePurchaseRow({
+      ...(prev[i] || {}), id: (prev[i] && prev[i].id) || uid(), ...link,
+      date: r.date, invNo: prev[i] ? prev[i].invNo : lineRef(ref, i, n), supplier: r.broker || "", tin: broker.tin || "", address: broker.address || "",
+      itemCode: "", desc: prev[i] && prev[i].desc ? prev[i].desc : p.desc, vatType: p.vatType, atc: "", atcRate: 0,
+      vatable: 0, nonvat: p.amount, terms: "Credit", coaCode: p.coaCode, bankAccount: "Cash on Hand",
+    })) };
+  }
+  const payFrom = r.payFromCode || cfg.payFromCode;
+  const ref = r.checkNo || r.orNo || "";
+  return { journalType: "disbursements", rows: parts.map((p, i) => computeDisbRow({
+    ...(prev[i] || {}), id: (prev[i] && prev[i].id) || uid(), ...link,
+    date: r.date, tin: "", vendor: "Bureau of Customs", cvNo: prev[i] ? prev[i].cvNo : lineRef(ref, i, n),
+    desc: prev[i] && prev[i].desc ? prev[i].desc : p.desc, atc: "", atcRate: 0, amount: p.amount,
+    bankAccount: bankNameForCode(payFrom), payFromCode: payFrom, coaCode: p.coaCode, vatType: p.vatType, bocOrNo: r.orNo || "",
+  })) };
+}
+
+// Saves an Importation Ledger row and creates / updates / re-types its linked journal entry.
+// Everything goes into the journals' own arrays, the same rows the journal forms save.
+function applyImportation(d, rowIn) {
+  let row = computeImportationRow(rowIn);
+  const next = { ...d };
+  const want = row.paymentMethod === IMP_PAY_BROKER ? "purchases" : "disbursements";
+  const oldType = row.journalType, oldEntry = row.journalEntryId;
+  if (oldType === "generaljournal" && oldEntry) {
+    // Linked to an existing General Journal entry during the backfill — that entry stays as entered.
+    next.importation = upsertById(next.importation || [], row);
+    return next;
+  }
+  let prevRows = [];
+  if (oldEntry && oldType) {
+    const cur = next[oldType] || [];
+    if (oldType === want) prevRows = cur.filter((x) => x.entryId === oldEntry);
+    else next[oldType] = cur.filter((x) => x.entryId !== oldEntry);
+  }
+  const entryId = prevRows.length ? oldEntry : uid();
+  const built = buildImportationJournalRows(next, row, entryId, prevRows);
+  const list = next[want] || [];
+  next[want] = prevRows.length ? replaceEntryRows(list, prevRows.map((x) => x.id), built.rows) : [...list, ...built.rows];
+  const first = built.rows[0];
+  row = { ...row, journalType: want, journalEntryId: entryId, journalRef: stripLineRefSuffix(want === "purchases" ? first.invNo : first.cvNo) };
+  next.importation = upsertById(next.importation || [], row);
+  return next;
+}
+function upsertById(list, row) {
+  return list.some((x) => x.id === row.id) ? list.map((x) => (x.id === row.id ? row : x)) : [...list, row];
+}
+function deleteImportation(d, id) {
+  const r = (d.importation || []).find((x) => x.id === id);
+  const next = { ...d, importation: (d.importation || []).filter((x) => x.id !== id) };
+  if (r && r.journalType && r.journalEntryId) {
+    if (r.journalType === "generaljournal") next.generalJournal = (next.generalJournal || []).filter((x) => x.id !== r.journalEntryId);
+    else next[r.journalType] = (next[r.journalType] || []).filter((x) => x.entryId !== r.journalEntryId);
+  }
+  return next;
+}
+function linkedEntryOf(data, r) {
+  if (!r.journalType || !r.journalEntryId) return null;
+  if (r.journalType === "generaljournal") {
+    const jv = (data.generalJournal || []).find((x) => x.id === r.journalEntryId);
+    return jv ? { label: "GJ", ref: jv.jvNo, rows: [jv] } : null;
+  }
+  const rows = (data[r.journalType] || []).filter((x) => x.entryId === r.journalEntryId);
+  if (!rows.length) return null;
+  return { label: r.journalType === "purchases" ? "PJ" : "CDJ", ref: stripLineRefSuffix(r.journalType === "purchases" ? rows[0].invNo : rows[0].cvNo) || "(no ref)", rows };
+}
+
+const blankImportation = (data) => {
+  const cfg = importationSettings(data);
+  return {
+    date: todayMDY(), importEntryNo: "", refNo: "", supplier: "", countryOrigin: "", desc: "", orNo: "",
+    paymentMethod: IMP_PAY_DIRECT, payFromCode: cfg.payFromCode, checkNo: "", broker: "", brokerSoaNo: "",
+    vatStatus: isVatCompany(data) ? IMP_VAT_CREDITABLE : IMP_VAT_NOT_CREDITABLE, debitAccount: cfg.gitAccount,
+    currency: "USD", invoiceValueFc: 0, fxRate: 0, dutiableValue: 0, dutiableTouched: false,
+    customsDuty: 0, exciseTax: 0, otherCharges: 0, vatRate: 0.12, vatOverride: "", assessmentDate: "", vatModel: 2,
+  };
+};
+
+function ImportationEntryModal({ data, initial, onCancel, onSubmit }) {
+  const editing = !!(initial && initial.id);
+  const [v, setV] = useState(() => ({ ...blankImportation(data), ...(initial || {}) }));
+  const set = (k, val) => setV((p) => {
+    const n = { ...p, [k]: val };
+    if ((k === "invoiceValueFc" || k === "fxRate") && !p.dutiableTouched) n.dutiableValue = round2(num(n.invoiceValueFc) * num(n.fxRate));
+    if (k === "dutiableValue") n.dutiableTouched = true;
+    return n;
+  });
+  const c = computeImportationRow(v);
+  const dupe = (data.importation || []).find((x) => x.id !== v.id && x.importEntryNo && String(x.importEntryNo).trim().toLowerCase() === String(v.importEntryNo || "").trim().toLowerCase());
+  const errors = [];
+  if (!String(v.importEntryNo || "").trim()) errors.push("Import Entry No. is required.");
+  else if (dupe) errors.push(`Import Entry No. ${v.importEntryNo} is already used.`);
+  if (!parseAppDate(v.date)) errors.push("BOC payment date is required.");
+  if (v.paymentMethod === IMP_PAY_BROKER && !v.broker) errors.push("Pick the broker.");
+  const vatGap = round2(c.vatPaid - c.vatComputed);
   const acctOptions = data.coa.map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const suppOptions = data.suppliers.map((s) => s.name).filter(Boolean);
-  const [v, setV] = useState({
-    date: todayMDY(), importEntryNo: "", refNo: "", supplier: "", countryOrigin: "", desc: "",
-    dutiableValue: 0, customsDuty: 0, otherCharges: 0, vatRate: 0.12, orNo: "", coaCode: "1300",
-    assessmentDate: todayMDY(), vatPaymentDate: "",
-  });
-  const set = (k, val) => setV((p) => ({ ...p, [k]: val }));
-  const computed = computeImportationRow(v);
+  const methodChanged = editing && initial.journalEntryId && initial.paymentMethod !== v.paymentMethod;
+  const [confirmSwitch, setConfirmSwitch] = useState(false);
+  const submit = () => {
+    if (errors.length) return;
+    if (methodChanged && !confirmSwitch) { setConfirmSwitch(true); return; }
+    onSubmit(computeImportationRow({ ...v, id: v.id || uid(), importEntryNo: String(v.importEntryNo).trim() }));
+  };
+  const linked = editing ? linkedEntryOf(data, initial) : null;
   return (
-    <EntryModalShell title="Add Importation" submitLabel="Add importation" onCancel={onCancel}
-      onSubmit={() => onSubmit(computeImportationRow({ id: uid(), ...v }))}>
-      <LabeledField label="Date of Importation"><Field type="date" value={v.date} onChange={(x) => set("date", x)} /></LabeledField>
-      <LabeledField label="Import Entry No. (BOC)"><Field value={v.importEntryNo} onChange={(x) => set("importEntryNo", x)} placeholder="IE-2026-000123" /></LabeledField>
+    <EntryModalShell title={editing ? `Edit importation ${initial.importEntryNo || ""}` : "Add Importation"} lockDates={[v.date, initial && initial.date]}
+      submitLabel={editing ? "Save changes" : "Add importation"} onCancel={onCancel} onSubmit={submit}>
+      <LabeledField label="Import Entry No. (IEIRD / SAD) *"><Field value={v.importEntryNo} onChange={(x) => set("importEntryNo", x)} placeholder="IE-2026-000123" /></LabeledField>
+      <LabeledField label="BOC payment date (VAT period) *"><Field type="date" value={v.date} onChange={(x) => set("date", x)} /></LabeledField>
+      <LabeledField label="Foreign supplier"><Field type="combo" options={suppOptions} freeText value={v.supplier} onChange={(x) => set("supplier", x)} /></LabeledField>
+      <LabeledField label="Country of origin"><Field value={v.countryOrigin} onChange={(x) => set("countryOrigin", x)} /></LabeledField>
+      <LabeledField label="Description of goods" wide><Field value={v.desc} onChange={(x) => set("desc", x)} /></LabeledField>
+      <LabeledField label="BOC OR / eSOA No."><Field value={v.orNo} onChange={(x) => set("orNo", x)} /></LabeledField>
       <LabeledField label="Reference No. (BL/AWB)"><Field value={v.refNo} onChange={(x) => set("refNo", x)} /></LabeledField>
-      <LabeledField label="Foreign Supplier / Seller"><Field type="combo" options={suppOptions} freeText value={v.supplier} onChange={(x) => set("supplier", x)} /></LabeledField>
-      <LabeledField label="Country of Origin"><Field value={v.countryOrigin} onChange={(x) => set("countryOrigin", x)} /></LabeledField>
-      <LabeledField label="Description of Goods" wide><Field value={v.desc} onChange={(x) => set("desc", x)} /></LabeledField>
-      <LabeledField label="Dutiable / Assessed Value"><Field type="number" align="right" value={v.dutiableValue} onChange={(x) => set("dutiableValue", x)} /></LabeledField>
-      <LabeledField label="Customs Duty"><Field type="number" align="right" value={v.customsDuty} onChange={(x) => set("customsDuty", x)} /></LabeledField>
-      <LabeledField label="Other BOC Charges"><Field type="number" align="right" value={v.otherCharges} onChange={(x) => set("otherCharges", x)} /></LabeledField>
-      <LabeledField label="VAT Rate"><Field type="percent" value={v.vatRate} onChange={(x) => set("vatRate", x)} /></LabeledField>
-      <LabeledField label="BOC OR No."><Field value={v.orNo} onChange={(x) => set("orNo", x)} /></LabeledField>
-      <LabeledField label="Account"><Field type="combo" options={acctOptions} value={v.coaCode} onChange={(x) => set("coaCode", x)} /></LabeledField>
-      <LabeledField label="Assessment Date"><Field type="date" value={v.assessmentDate} onChange={(x) => set("assessmentDate", x)} /></LabeledField>
-      <LabeledField label="VAT Payment Date"><Field type="date" value={v.vatPaymentDate} onChange={(x) => set("vatPaymentDate", x)} /></LabeledField>
-      <ComputedPreview items={[["Landed Cost", fmt(computed.landedCost)], ["VAT Paid on Importation", fmt(computed.vatPaid)]]} />
+
+      <LabeledField label="Payment method"><Field type="select" options={[IMP_PAY_DIRECT, IMP_PAY_BROKER]} value={v.paymentMethod} onChange={(x) => set("paymentMethod", x || IMP_PAY_DIRECT)} /></LabeledField>
+      {v.paymentMethod === IMP_PAY_BROKER ? (
+        <>
+          <LabeledField label="Broker (Suppliers Master)"><Field type="combo" options={suppOptions} value={v.broker} onChange={(x) => set("broker", x)} /></LabeledField>
+          <LabeledField label="Broker billing / SOA No."><Field value={v.brokerSoaNo} onChange={(x) => set("brokerSoaNo", x)} /></LabeledField>
+        </>
+      ) : (
+        <>
+          <LabeledField label="Pay from account"><Field type="combo" options={cashBankOptions(data)} value={v.payFromCode} onChange={(x) => set("payFromCode", x)} /></LabeledField>
+          <LabeledField label="Check / Ref No."><Field value={v.checkNo} onChange={(x) => set("checkNo", x)} /></LabeledField>
+        </>
+      )}
+      <LabeledField label="Importer VAT status"><Field type="select" options={[IMP_VAT_CREDITABLE, IMP_VAT_NOT_CREDITABLE]} value={v.vatStatus} onChange={(x) => set("vatStatus", x || IMP_VAT_CREDITABLE)} /></LabeledField>
+      <LabeledField label="Debit account for costs"><Field type="combo" options={acctOptions} value={v.debitAccount} onChange={(x) => set("debitAccount", x)} /></LabeledField>
+
+      <LabeledField label="Invoice value (foreign currency)"><Field type="number" align="right" value={v.invoiceValueFc} onChange={(x) => set("invoiceValueFc", x)} /></LabeledField>
+      <LabeledField label="Currency / BOC FX rate">
+        <div style={{ display: "flex", gap: 6 }}><Field value={v.currency} onChange={(x) => set("currency", x)} /><Field type="number" align="right" value={v.fxRate} onChange={(x) => set("fxRate", x)} /></div>
+      </LabeledField>
+      <LabeledField label="Dutiable value (PHP)"><Field type="number" align="right" value={v.dutiableValue} onChange={(x) => set("dutiableValue", x)} /></LabeledField>
+      <LabeledField label="Customs duty"><Field type="number" align="right" value={v.customsDuty} onChange={(x) => set("customsDuty", x)} /></LabeledField>
+      <LabeledField label="Excise tax"><Field type="number" align="right" value={v.exciseTax} onChange={(x) => set("exciseTax", x)} /></LabeledField>
+      <LabeledField label="Other BOC charges (IPF, CDS, …)"><Field type="number" align="right" value={v.otherCharges} onChange={(x) => set("otherCharges", x)} /></LabeledField>
+      <LabeledField label={`VAT on importation (computed ${fmtPlain(c.vatComputed)})`}>
+        <Field type="number" align="right" value={v.vatOverride === "" || v.vatOverride == null ? c.vatComputed : v.vatOverride} onChange={(x) => set("vatOverride", x)} />
+      </LabeledField>
+      <LabeledField label="Assessment date"><Field type="date" value={v.assessmentDate} onChange={(x) => set("assessmentDate", x)} /></LabeledField>
+      {Math.abs(vatGap) > 1 && <div className="qf-hint imp-warn">VAT differs from 12% of landed cost by {fmtParen(vatGap)}. Keep it only if it matches the IEIRD.</div>}
+      <ComputedPreview items={[["Landed cost", fmt(c.landedCost)], ["VAT on importation", fmt(c.vatPaid)], ["Total paid to BOC", fmt(c.totalPaidBoc)],
+        ["Posts to", v.paymentMethod === IMP_PAY_BROKER ? "Purchase Journal (AP – broker)" : "Cash Disbursements"]]} />
+      {linked && <div className="qf-hint">Linked entry: {linked.label} {linked.ref}. Saving updates it.</div>}
+      {methodChanged && confirmSwitch && <div className="qf-error">Switching the payment method deletes the linked {initial.journalType === "purchases" ? "PJ" : "CDJ"} entry {linked ? linked.ref : ""} and creates a new {v.paymentMethod === IMP_PAY_BROKER ? "PJ" : "CDJ"} entry. Click Save changes again to confirm.</div>}
+      {errors.length > 0 && <div className="qf-error">{errors.join(" ")}</div>}
     </EntryModalShell>
   );
 }
 
-function ImportationLedgerPage({ data, setData }) {
-  const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
-  const acctOptions = data.coa.map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
+// Other Goods in Transit postings tagged with the same Import Entry No. (supplier invoice, freight, broker fees).
+function relatedGitPostings(data, r) {
+  const cfg = importationSettings(data);
+  const git = r.debitAccount || cfg.gitAccount;
+  const key = String(r.importEntryNo || "").trim().toLowerCase();
+  if (!key) return [];
+  const out = [];
+  (data.purchases || []).forEach((p) => {
+    if (p.importationId || String(p.importEntryNo || "").trim().toLowerCase() !== key || p.coaCode !== git) return;
+    out.push({ source: "PJ", ref: p.invNo, party: p.supplier, amount: round2(num(p.vatable) + num(p.nonvat)) });
+  });
+  (data.disbursements || []).forEach((p) => {
+    if (p.importationId || String(p.importEntryNo || "").trim().toLowerCase() !== key || p.coaCode !== git) return;
+    out.push({ source: "CDJ", ref: p.cvNo, party: p.vendor, amount: num(p.amount) });
+  });
+  return out;
+}
+
+function ImportationBackfillModal({ data, onCancel, onConfirm }) {
+  const cfg = importationSettings(data);
+  const unlinked = (data.importation || []).filter((r) => !linkedEntryOf(data, r));
   const suppOptions = data.suppliers.map((s) => s.name).filter(Boolean);
-  const [modalOpen, setModalOpen] = useState(false);
+  // Possible existing entries: same month, debit to 1400 within ₱1.00, or the Import Entry No. in the particulars/reference.
+  const dupes = useMemo(() => {
+    const m = {};
+    unlinked.forEach((r) => {
+      const d = parseAppDate(r.date); if (!d) return;
+      const sameMonth = (x) => { const y = parseAppDate(x); return y && y.getFullYear() === d.getFullYear() && y.getMonth() === d.getMonth(); };
+      const vat = num(computeImportationRow(r).vatPaid);
+      const no = String(r.importEntryNo || "").trim().toLowerCase();
+      const hit = (text) => no && String(text || "").toLowerCase().includes(no);
+      let found = null;
+      (data.generalJournal || []).forEach((jv) => {
+        if (found || jv.importationId || !sameMonth(jv.date)) return;
+        const d1400 = (jv.lines || []).filter((l) => l.account === "1400").reduce((a, l) => a + num(l.debit), 0);
+        if ((d1400 && Math.abs(d1400 - vat) <= 1) || hit(jv.particulars) || hit(jv.jvNo)) found = { type: "generaljournal", id: jv.id, label: `GJ ${jv.jvNo}` };
+      });
+      [["disbursements", "CDJ", "cvNo"], ["purchases", "PJ", "invNo"]].forEach(([k, lab, refKey]) => {
+        (data[k] || []).forEach((x) => {
+          if (found || x.importationId || !sameMonth(x.date)) return;
+          const v1400 = x.coaCode === "1400" ? num(k === "disbursements" ? x.amount : num(x.vatable) + num(x.nonvat)) : num(x.inputVat);
+          if ((v1400 && Math.abs(v1400 - vat) <= 1) || hit(x.desc) || hit(x[refKey])) found = { type: k, id: x.id, entryId: x.entryId, label: `${lab} ${stripLineRefSuffix(x[refKey])}` };
+        });
+      });
+      if (found) m[r.id] = found;
+    });
+    return m;
+  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [rows, setRows] = useState(() => unlinked.map((r) => ({
+    id: r.id, checked: !dupes[r.id], linkInstead: false,
+    paymentMethod: r.paymentMethod || IMP_PAY_DIRECT, payFromCode: r.payFromCode || cfg.payFromCode, broker: r.broker || "",
+  })));
+  const upd = (id, patch) => setRows((rs) => rs.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  const bulk = (patch) => setRows((rs) => rs.map((x) => (x.checked ? { ...x, ...patch } : x)));
+  const byId = Object.fromEntries(unlinked.map((r) => [r.id, r]));
+  const picked = rows.filter((x) => x.checked);
+  const invalid = picked.some((x) => !x.linkInstead && x.paymentMethod === IMP_PAY_BROKER && !x.broker);
+  const overlay = useOverlayClose(onCancel);
+  return (
+    <div className="modal-overlay" {...overlay}>
+      <div className="modal-box import-preview-box" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h2>Post existing importations</h2><button className="modal-close" onClick={onCancel}><X size={16} /></button></div>
+        <div className="import-preview-body">
+          <p className="import-preview-note">Each ticked row gets a linked Cash Disbursements entry (BOC paid directly) or Purchase Journal entry (through a broker). Rows that may already be in the books are unticked — tick “Link to this entry instead” to use the existing entry.</p>
+          <div className="io-toolbar" style={{ marginBottom: 10 }}>
+            <span className="imp-bulk-label">Set for ticked rows:</span>
+            <select className="io-select" defaultValue="" onChange={(e) => { if (e.target.value) bulk({ paymentMethod: e.target.value }); e.target.value = ""; }}>
+              <option value="">Payment method…</option><option>{IMP_PAY_DIRECT}</option><option>{IMP_PAY_BROKER}</option>
+            </select>
+            <select className="io-select" defaultValue="" onChange={(e) => { if (e.target.value) bulk({ payFromCode: e.target.value }); e.target.value = ""; }}>
+              <option value="">Pay from…</option>{cashBankOptions(data).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+          <div className="import-preview-scroll">
+            <table className="ledger-table">
+              <thead><tr><th></th><th>Payment date</th><th>Entry No.</th><th className="num-head">VAT</th><th>Payment method</th><th>Pay from / Broker</th><th>Possible existing entry</th></tr></thead>
+              <tbody>
+                {rows.map((x) => {
+                  const r = byId[x.id]; const dup = dupes[x.id];
+                  return (
+                    <tr key={x.id} className={dup ? "imp-dup" : ""}>
+                      <td><input type="checkbox" className="row-check" checked={x.checked} onChange={(e) => upd(x.id, { checked: e.target.checked })} /></td>
+                      <td>{r.date}</td><td>{r.importEntryNo || "—"}</td><td className="num">{fmtPlain(computeImportationRow(r).vatPaid)}</td>
+                      <td><select className="io-select" value={x.paymentMethod} disabled={x.linkInstead} onChange={(e) => upd(x.id, { paymentMethod: e.target.value })}><option>{IMP_PAY_DIRECT}</option><option>{IMP_PAY_BROKER}</option></select></td>
+                      <td>{x.paymentMethod === IMP_PAY_BROKER
+                        ? <select className="io-select" value={x.broker} disabled={x.linkInstead} onChange={(e) => upd(x.id, { broker: e.target.value })}><option value="">Broker…</option>{suppOptions.map((s) => <option key={s}>{s}</option>)}</select>
+                        : <select className="io-select" value={x.payFromCode} disabled={x.linkInstead} onChange={(e) => upd(x.id, { payFromCode: e.target.value })}>{cashBankOptions(data).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>}</td>
+                      <td>{dup ? <span className="imp-dup-cell">Possible existing entry: {dup.label}
+                        <label><input type="checkbox" checked={x.linkInstead} onChange={(e) => upd(x.id, { linkInstead: e.target.checked, checked: e.target.checked || x.checked })} /> Link to this entry instead</label></span> : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {invalid && <div className="qf-error" style={{ marginTop: 10 }}>Pick a broker for every ticked row paid through a broker.</div>}
+        </div>
+        <div className="modal-foot">
+          <button className="btn-outline" onClick={onCancel}>Cancel</button>
+          <button className="primary-btn" disabled={!picked.length || invalid} onClick={() => onConfirm(picked.map((x) => ({ ...x, dup: dupes[x.id] })))}>Post {picked.length} importation{picked.length === 1 ? "" : "s"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ImportationLedgerPage({ data, setData, onNavigate }) {
+  const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
+  const lock = React.useContext(LockPeriodContext);
+  const [modal, setModal] = useState(null); // null | { row?: existing }
+  const [confirm, setConfirm] = useState(null);
+  const [receive, setReceive] = useState(null); // { row, initial }
+  const [backfillOpen, setBackfillOpen] = useState(false);
+  const [msg, setMsg] = useState(null);
   const [filter, setFilter] = usePeriodFilter();
   const [search, setSearch] = useState("");
   const sel = useRowSelection();
+  const flash = (text, type = "success") => { setMsg({ type, text }); setTimeout(() => setMsg(null), 7000); };
+  const importHook = useJournalImport("importation", data, ({ newRows }) => setData((d) => newRows.reduce((acc, r) => applyImportation(acc, r), d)));
+  const rowsAll = (data.importation || []).map((r) => computeImportationRow(r));
+  const filteredRows = useMemo(() => rowsAll.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["importEntryNo", "refNo", "supplier", "countryOrigin", "desc", "orNo", "broker"], search)), [data.importation, filter, search]); // eslint-disable-line react-hooks/exhaustive-deps
+  const totals = filteredRows.reduce((a, r) => ({ dutiableValue: a.dutiableValue + num(r.dutiableValue), bocCharges: a.bocCharges + num(r.bocCharges), landedCost: a.landedCost + num(r.landedCost), vatPaid: a.vatPaid + num(r.vatPaid), totalPaidBoc: a.totalPaidBoc + num(r.totalPaidBoc) }), { dutiableValue: 0, bocCharges: 0, landedCost: 0, vatPaid: 0, totalPaidBoc: 0 });
+  const unlinkedCount = rowsAll.filter((r) => !linkedEntryOf(data, r)).length;
+  const exportHook = useJournalExport("importation", data, filteredRows, coaByCode);
+  const emptyMsg = rowsAll.length === 0 ? "No importations logged yet — add your first row above." : "No importations match this filter.";
 
-  const update = (id, patch) => setData((d) => ({ ...d, importation: d.importation.map((r) => r.id === id ? computeImportationRow({ ...r, ...patch }) : r) }));
-  const onDelete = (id) => setData((d) => ({ ...d, importation: d.importation.filter((r) => r.id !== id) }));
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const onDeleteSelected = () => setConfirmDeleteOpen(true);
-  const confirmDeleteSelected = () => {
-    setData((d) => ({ ...d, importation: d.importation.filter((r) => !sel.selected.has(r.id)) }));
-    sel.clear();
-    setConfirmDeleteOpen(false);
+  const askDelete = (ids) => {
+    const linked = ids.map((id) => rowsAll.find((r) => r.id === id)).map((r) => r && linkedEntryOf(data, r)).filter(Boolean);
+    setConfirm({
+      title: ids.length === 1 ? "Delete importation" : `Delete ${ids.length} importations`, danger: true, confirmLabel: "Delete",
+      message: linked.length
+        ? `This will also delete the linked ${linked.map((l) => `${l.label} entry ${l.ref}`).join(", ")}. This cannot be undone.`
+        : "Delete the selected importation? This cannot be undone.",
+      onConfirm: () => { setData((d) => ids.reduce((acc, id) => deleteImportation(acc, id), d)); sel.clear(); setConfirm(null); },
+    });
   };
-
-  const filteredRows = useMemo(() => (data.importation || []).filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["importEntryNo","refNo","supplier","countryOrigin","desc","orNo"], search)), [data.importation, filter, search]);
-  const totals = filteredRows.reduce((a, r) => ({ dutiableValue: a.dutiableValue + num(r.dutiableValue), customsDuty: a.customsDuty + num(r.customsDuty), otherCharges: a.otherCharges + num(r.otherCharges), landedCost: a.landedCost + num(r.landedCost), vatPaid: a.vatPaid + num(r.vatPaid) }), { dutiableValue: 0, customsDuty: 0, otherCharges: 0, landedCost: 0, vatPaid: 0 });
-  const emptyMsg = (data.importation || []).length === 0 ? "No importations logged yet — add your first row above." : "No importations match this filter.";
+  const openReceive = (r) => {
+    const cfg = importationSettings(data);
+    const own = round2(r.bocCharges + (r.vatStatus === IMP_VAT_NOT_CREDITABLE ? r.vatPaid : 0));
+    const related = relatedGitPostings(data, r);
+    setReceive({
+      row: r, related,
+      initial: { date: todayMDY(), particulars: `Receipt of imported goods – ${r.importEntryNo}`,
+        lines: [{ account: cfg.inventoryAccount, debit: own, credit: 0 }, { account: r.debitAccount || cfg.gitAccount, debit: 0, credit: own }] },
+    });
+  };
+  const runBackfill = (picks) => {
+    const created = { disbursements: 0, purchases: 0 };
+    let vatUp = 0, linked = 0;
+    picks.forEach((p) => {
+      const r = rowsAll.find((x) => x.id === p.id);
+      if (!r) return;
+      if (p.linkInstead && p.dup) { linked++; return; }
+      created[p.paymentMethod === IMP_PAY_BROKER ? "purchases" : "disbursements"]++;
+      if (r.vatStatus !== IMP_VAT_NOT_CREDITABLE) vatUp += num(r.vatPaid);
+    });
+    setData((d) => {
+      let acc = d;
+      picks.forEach((p) => {
+        const r = (acc.importation || []).find((x) => x.id === p.id);
+        if (!r) return;
+        if (p.linkInstead && p.dup) {
+          // Convert the existing entry into the linked entry.
+          if (p.dup.type === "generaljournal") {
+            acc = { ...acc, generalJournal: acc.generalJournal.map((jv) => (jv.id === p.dup.id ? { ...jv, importationId: r.id, importEntryNo: r.importEntryNo } : jv)) };
+            acc = { ...acc, importation: acc.importation.map((x) => (x.id === r.id ? { ...x, journalType: "generaljournal", journalEntryId: p.dup.id } : x)) };
+          } else {
+            const entryId = p.dup.entryId || uid();
+            acc = { ...acc, [p.dup.type]: acc[p.dup.type].map((x) => ((p.dup.entryId ? x.entryId === p.dup.entryId : x.id === p.dup.id) ? { ...x, entryId, importationId: r.id, importEntryNo: r.importEntryNo } : x)) };
+            acc = { ...acc, importation: acc.importation.map((x) => (x.id === r.id ? { ...x, journalType: p.dup.type, journalEntryId: entryId, paymentMethod: p.dup.type === "purchases" ? IMP_PAY_BROKER : IMP_PAY_DIRECT } : x)) };
+          }
+          return;
+        }
+        const row = { ...r, paymentMethod: p.paymentMethod, payFromCode: p.payFromCode, broker: p.broker, journalType: "", journalEntryId: "" };
+        acc = applyImportation(acc, row);
+      });
+      return acc;
+    });
+    setBackfillOpen(false);
+    setTimeout(() => flash(`Created ${created.disbursements} CDJ and ${created.purchases} PJ entr${created.disbursements + created.purchases === 1 ? "y" : "ies"}${linked ? `, linked ${linked} existing` : ""}. Input VAT in GL increased by ${fmtPlain(round2(vatUp))}.`), 0);
+  };
 
   return (
     <div>
-      <SectionHeader icon={ArrowDownToLine} title="Importation Ledger" subtitle="Every import transaction — landed cost and VAT paid on importation compute automatically. Feeds the SLI tab." />
+      <SectionHeader icon={ArrowDownToLine} title="Importation Ledger"
+        subtitle="Every import entry posts to the books through a linked Cash Disbursements entry (BOC paid directly) or Purchase Journal entry (through a broker). Feeds the Input VAT schedule and the SLI."
+        right={<div className="header-actions"><ImportExportBar journalKey="importation" data={data} importHook={importHook} /><ExportBar exportHook={exportHook} /></div>} />
+      <ImportStatus status={importHook.status} />
+      <ExportStatus status={exportHook.status} />
+      {msg && <div className={"import-msg" + (msg.type === "error" ? " error" : "")}>{msg.text}</div>}
+      {unlinkedCount > 0 && (
+        <div className="callout imp-callout">
+          <Info size={18} />
+          <div><div className="callout-title">{unlinkedCount} importation{unlinkedCount === 1 ? " isn't" : "s aren't"} in the books yet</div>
+            <div className="callout-body">Their VAT feeds the Input VAT schedule but nothing posts to 1400, so the VAT Schedule doesn't tie to the GL.</div></div>
+          <button className="primary-btn" onClick={() => setBackfillOpen(true)}>Post existing importations</button>
+        </div>
+      )}
       {sel.selected.size > 0 && (
         <SelectionBar count={sel.selected.size} onClear={sel.clear}>
-          <button className="io-btn danger" onClick={onDeleteSelected}><Trash2 size={13} /> Delete selected</button>
+          <button className="io-btn danger" onClick={() => askDelete([...sel.selected])}><Trash2 size={13} /> Delete selected</button>
         </SelectionBar>
       )}
       <div className="ledger-wrap">
         <div className="table-toolbar">
           <div className="toolbar-left">
             <PeriodFilterBar filter={filter} setFilter={setFilter} years={getAvailableYears(data)} />
-            <SearchBar value={search} onChange={setSearch} placeholder="Search entry no., supplier, country, description…" />
+            <SearchBar value={search} onChange={setSearch} placeholder="Search entry no., supplier, broker, description…" />
           </div>
-          <AddRowBtn onClick={() => setModalOpen(true)}>Add importation</AddRowBtn>
+          <AddRowBtn onClick={() => setModal({})}>Add importation</AddRowBtn>
         </div>
         <div className="table-scroll">
           <table className="ledger-table">
             <thead>
               <tr>
-                <th style={{width:32}}><SelectAllCheckbox ids={filteredRows.map((r) => r.id)} selected={sel.selected} toggleAll={sel.toggleAll} /></th>
-                <th style={{minWidth:110}}>Date</th><th style={{minWidth:130}}>Entry No.</th><th style={{minWidth:120}}>Ref No.</th>
-                <th style={{minWidth:190}}>Foreign Supplier / Seller</th><th style={{minWidth:110}}>Country</th><th style={{minWidth:160}}>Description</th>
-                <th style={{minWidth:110}} className="num-head">Dutiable Value</th><th style={{minWidth:100}} className="num-head">Customs Duty</th>
-                <th style={{minWidth:100}} className="num-head">Other Charges</th><th style={{minWidth:110}} className="num-head">Landed Cost</th>
-                <th style={{minWidth:100}} className="num-head">VAT Paid</th><th style={{minWidth:100}}>OR No.</th><th style={{minWidth:190}}>Account</th>
-                <th style={{width:36}}></th>
+                <th style={{ width: 32 }}><SelectAllCheckbox ids={filteredRows.map((r) => r.id)} selected={sel.selected} toggleAll={sel.toggleAll} /></th>
+                <th style={{ minWidth: 92 }}>Payment date</th><th style={{ minWidth: 110 }}>Entry No.</th><th style={{ minWidth: 150 }}>Supplier</th>
+                <th style={{ minWidth: 140 }}>Description</th><th style={{ minWidth: 100 }} className="num-head">Dutiable Value</th>
+                <th style={{ minWidth: 100 }} className="num-head">Duties &amp; Charges</th><th style={{ minWidth: 100 }} className="num-head">Landed Cost</th>
+                <th style={{ minWidth: 92 }} className="num-head">VAT</th><th style={{ minWidth: 100 }} className="num-head">Paid to BOC</th>
+                <th style={{ minWidth: 130 }}>Payment</th><th style={{ minWidth: 110 }}>Linked entry</th><th style={{ minWidth: 120 }}>Goods</th><th style={{ width: 60 }}></th>
               </tr>
             </thead>
             <tbody>
-              {filteredRows.length === 0 && <tr><td colSpan={15} className="empty-row">{emptyMsg}</td></tr>}
-              {filteredRows.map((r) => (
-                <tr key={r.id} className={sel.selected.has(r.id) ? "row-selected" : ""}>
-                  <td className="text-center"><RowCheckbox id={r.id} selected={sel.selected} toggle={sel.toggle} /></td>
-                  <td><Field type="date" value={r.date} onChange={(v) => update(r.id, { date: v })} /></td>
-                  <td><Field value={r.importEntryNo} onChange={(v) => update(r.id, { importEntryNo: v })} /></td>
-                  <td><Field value={r.refNo} onChange={(v) => update(r.id, { refNo: v })} /></td>
-                  <td><Field type="combo" options={suppOptions} freeText value={r.supplier} onChange={(v) => update(r.id, { supplier: v })} /></td>
-                  <td><Field value={r.countryOrigin} onChange={(v) => update(r.id, { countryOrigin: v })} /></td>
-                  <td><Field value={r.desc} onChange={(v) => update(r.id, { desc: v })} /></td>
-                  <td><Field type="number" align="right" value={r.dutiableValue} onChange={(v) => update(r.id, { dutiableValue: v })} /></td>
-                  <td><Field type="number" align="right" value={r.customsDuty} onChange={(v) => update(r.id, { customsDuty: v })} /></td>
-                  <td><Field type="number" align="right" value={r.otherCharges} onChange={(v) => update(r.id, { otherCharges: v })} /></td>
-                  <td><ReadCell align="right">{fmt(r.landedCost)}</ReadCell></td>
-                  <td><ReadCell align="right">{fmt(r.vatPaid)}</ReadCell></td>
-                  <td><Field value={r.orNo} onChange={(v) => update(r.id, { orNo: v })} /></td>
-                  <td><Field type="combo" options={acctOptions} value={r.coaCode} onChange={(v) => update(r.id, { coaCode: v })} /></td>
-                  <td className="text-center"><DelBtn onClick={() => onDelete(r.id)} /></td>
-                </tr>
-              ))}
+              {filteredRows.length === 0 && <tr><td colSpan={14} className="empty-row">{emptyMsg}</td></tr>}
+              {filteredRows.map((r) => {
+                const le = linkedEntryOf(data, r);
+                const recvJv = r.receivedJvId && (data.generalJournal || []).find((jv) => jv.id === r.receivedJvId);
+                const locked = isDateLocked(r.date, lock);
+                return (
+                  <tr key={r.id} className={sel.selected.has(r.id) ? "row-selected" : ""}>
+                    <td className="text-center"><RowCheckbox id={r.id} selected={sel.selected} toggle={sel.toggle} /></td>
+                    <td><ReadCell>{r.date}</ReadCell></td>
+                    <td><ReadCell>{r.importEntryNo || "—"}</ReadCell></td>
+                    <td><div className="vt-desc" title={r.supplier}>{r.supplier || "—"}</div></td>
+                    <td><div className="vt-desc" title={r.desc}>{r.desc || "—"}</div></td>
+                    <td className="num">{fmtPlain(r.dutiableValue)}</td>
+                    <td className="num">{fmtPlain(r.bocCharges)}</td>
+                    <td className="num">{fmtPlain(r.landedCost)}</td>
+                    <td className="num" title={r.vatStatus === IMP_VAT_NOT_CREDITABLE ? "VAT not creditable — added to cost" : undefined}>{fmtPlain(r.vatPaid)}{r.vatStatus === IMP_VAT_NOT_CREDITABLE ? "*" : ""}</td>
+                    <td className="num">{fmtPlain(r.totalPaidBoc)}</td>
+                    <td><span className="vt-sub">{r.paymentMethod === IMP_PAY_BROKER ? `Broker: ${r.broker || "—"}` : `Direct · ${(coaByCode[r.payFromCode] || {}).name || r.payFromCode || ""}`}</span></td>
+                    <td>{le ? <span className="td-tag reclass">{le.label} {le.ref}</span> : <span className="td-tag imp-unposted">Not posted</span>}</td>
+                    <td>{recvJv
+                      ? <span className="td-tag imp-received" title={`Received — ${recvJv.jvNo}`}>Received · {recvJv.jvNo}</span>
+                      : <button className="io-btn vt-act" onClick={() => openReceive(r)}>Receive goods</button>}</td>
+                    <td className="text-center"><span className="row-actions">
+                      <EditBtn disabled={locked} title={locked ? "In a locked period" : undefined} onClick={() => setModal({ row: r })} />
+                      <DelBtn onClick={() => askDelete([r.id])} /></span></td>
+                  </tr>
+                );
+              })}
             </tbody>
             {filteredRows.length > 0 && (
               <tfoot><tr>
-                <td colSpan={7} className="totals-label">Totals</td>
-                <td className="num">{fmt(totals.dutiableValue)}</td><td className="num">{fmt(totals.customsDuty)}</td>
-                <td className="num">{fmt(totals.otherCharges)}</td><td className="num">{fmt(totals.landedCost)}</td>
-                <td className="num">{fmt(totals.vatPaid)}</td><td colSpan={3}></td>
+                <td colSpan={5} className="totals-label">Totals</td>
+                <td className="num">{fmtPlain(totals.dutiableValue)}</td><td className="num">{fmtPlain(totals.bocCharges)}</td>
+                <td className="num">{fmtPlain(totals.landedCost)}</td><td className="num">{fmtPlain(totals.vatPaid)}</td>
+                <td className="num">{fmtPlain(totals.totalPaidBoc)}</td><td colSpan={4}></td>
               </tr></tfoot>
             )}
           </table>
         </div>
       </div>
-      {modalOpen && (
-        <ImportationEntryModal data={data} onCancel={() => setModalOpen(false)}
-          onSubmit={(row) => { setData((d) => ({ ...d, importation: [...(d.importation || []), row] })); setModalOpen(false); }} />
+      {modal && (
+        <ImportationEntryModal data={data} initial={modal.row} onCancel={() => setModal(null)}
+          onSubmit={(row) => { setData((d) => applyImportation(d, row)); setModal(null); }} />
       )}
-      {confirmDeleteOpen && (
-        <ConfirmModal title="Delete selected" danger confirmLabel="Delete"
-          message={`Delete ${sel.selected.size} selected importation${sel.selected.size === 1 ? "" : "s"}? This cannot be undone.`}
-          onCancel={() => setConfirmDeleteOpen(false)} onConfirm={confirmDeleteSelected} />
+      {receive && (
+        <>
+          <JournalVoucherModal data={data} initial={receive.initial} title={`Receive goods — ${receive.row.importEntryNo}`} submitLabel="Post"
+            onCancel={() => setReceive(null)}
+            onSubmit={(jv) => {
+              setData((d) => ({ ...d, generalJournal: [...d.generalJournal, { ...jv, importationId: receive.row.id, receiptOfGoods: true }],
+                importation: d.importation.map((x) => (x.id === receive.row.id ? { ...x, receivedJvId: jv.id } : x)) }));
+              setReceive(null);
+            }} />
+          {receive.related.length > 0 && (
+            <div className="imp-related" role="note">
+              <strong>Other Goods in Transit postings for {receive.row.importEntryNo}:</strong>
+              {receive.related.map((x, i) => <div key={i}>{x.source} {x.ref} · {x.party} · {fmtPlain(x.amount)}</div>)}
+              <div>Add them to the amount to receive the full landed cost.</div>
+            </div>
+          )}
+        </>
+      )}
+      {backfillOpen && <ImportationBackfillModal data={data} onCancel={() => setBackfillOpen(false)} onConfirm={runBackfill} />}
+      {confirm && <ConfirmModal title={confirm.title} message={confirm.message} confirmLabel={confirm.confirmLabel} danger={confirm.danger} onCancel={() => setConfirm(null)} onConfirm={confirm.onConfirm} />}
+    </div>
+  );
+}
+
+// Company Details → Importation: default accounts for the linked entries.
+function ImportationSettingsCard({ data, setData }) {
+  const cfg = importationSettings(data);
+  const s = data.importSettings || {};
+  const acctOptions = data.coa.map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
+  const set = (k, v) => setData((d) => ({ ...d, importSettings: { ...(d.importSettings || {}), [k]: v } }));
+  const hasGit = !!findGitAccount(data);
+  const createGit = () => setData((d) => {
+    const inv = (d.coa || []).find((a) => /^inventor/i.test(a.name || ""));
+    const base = inv ? Number(inv.code) || 1300 : 1300;
+    let code = base + 10;
+    const used = new Set((d.coa || []).map((a) => String(a.code)));
+    while (used.has(String(code))) code++;
+    const acct = { ...(inv || {}), id: uid(), code: String(code), name: "Goods in Transit", type: "Asset", category: (inv && inv.category) || "Current asset", accountType: (inv && inv.accountType) || "Current asset" };
+    const coa = [...d.coa, acct].sort((a, b) => String(a.code).localeCompare(String(b.code), undefined, { numeric: true }));
+    return { ...d, coa, importSettings: { ...(d.importSettings || {}), gitAccount: String(code) } };
+  });
+  return (
+    <div className="form-card imp-settings">
+      <div className="sub-block-title">Importation</div>
+      <p className="rc-note">Default accounts for the entries the Importation Ledger creates.</p>
+      <div className="form-grid">
+        <LabeledField label="Goods in Transit account"><Field type="combo" options={acctOptions} value={s.gitAccount || cfg.gitAccount} onChange={(v) => set("gitAccount", v)} /></LabeledField>
+        <LabeledField label="Inventory account (Receive goods)"><Field type="combo" options={acctOptions} value={s.inventoryAccount || cfg.inventoryAccount} onChange={(v) => set("inventoryAccount", v)} /></LabeledField>
+        <LabeledField label="Input VAT account"><Field type="combo" options={acctOptions} value={s.inputVatAccount || cfg.inputVatAccount} onChange={(v) => set("inputVatAccount", v)} /></LabeledField>
+        <LabeledField label="Default pay-from account"><Field type="combo" options={cashBankOptions(data)} value={s.payFromCode || cfg.payFromCode} onChange={(v) => set("payFromCode", v)} /></LabeledField>
+      </div>
+      {!hasGit && (
+        <div className="qf-hint" style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 10 }}>
+          There's no Goods in Transit account in the Chart of Accounts.
+          <button className="io-btn accent" onClick={createGit}>Create Goods in Transit account</button>
+        </div>
       )}
     </div>
   );
@@ -9677,6 +10175,7 @@ function buildSlpRowsFromPurchases(data, month, year) {
   const relevant = data.purchases.filter((r) => inRange(r.date, start, end));
   const groups = new Map();
   relevant.forEach((r) => {
+    if (/^Importation/.test(purchaseSlspiField(data, r))) return; // importations are reported in the SLI, not the SLP
     const supp = data.suppliers.find((s) => (s.name || "").toLowerCase() === (r.supplier || "").toLowerCase());
     const tin = ((supp && supp.tin) || r.tin || "").replace(/\D/g, "");
     const cleanTin = tin;
@@ -9710,7 +10209,7 @@ function buildSlpRowsFromPurchases(data, month, year) {
 
 function buildSliRowsFromImportation(data, month, year) {
   const start = new Date(year, month - 1, 1), end = monthEnd(year, month - 1);
-  const rows = (data.importation || []).filter((r) => inRange(r.date, start, end)).map((r) => ({
+  const rows = (data.importation || []).filter((r) => inRange(r.date, start, end) && r.vatStatus !== "VAT not creditable").map((r) => ({
     importEntryNo: r.importEntryNo || "", assessmentDate: r.assessmentDate || "", suppliersName: r.supplier || "",
     importationDate: r.date || "", countryOrigin: r.countryOrigin || "", totalLandedCost: num(r.landedCost), otherCharges: num(r.otherCharges),
     exempt: 0, taxable: num(r.dutiableValue), vat: num(r.vatPaid), orNumber: r.orNo || "", vatPaymentDate: r.vatPaymentDate || "",
@@ -10338,6 +10837,19 @@ function Style() {
       .vt-unexplained { margin-top: 6px; font-weight: 700; color: var(--negative); }
       .vt-empty { font-size: 12.5px; color: var(--text-secondary); padding: 8px 0; }
       .vt-info { display: flex; align-items: center; gap: 6px; font-size: 12px; background: var(--accent-soft); border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; }
+      .imp-callout { border-left-color: var(--warning-border); }
+      .imp-callout > svg { color: var(--warning-text); }
+      .imp-unposted { background: var(--warning-bg); color: var(--warning-text); }
+      .imp-received { background: var(--success-bg); color: var(--success-text); }
+      .imp-badge { border: none; cursor: pointer; white-space: nowrap; font-family: inherit; }
+      .imp-badge:hover { text-decoration: underline; }
+      .imp-warn { background: var(--warning-bg) !important; color: var(--warning-text) !important; }
+      .imp-dup td { background: var(--warning-bg); }
+      .imp-dup-cell { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--warning-text); }
+      .imp-dup-cell label { display: inline-flex; gap: 5px; align-items: center; color: var(--text-primary); }
+      .imp-bulk-label { font-size: 12px; color: var(--text-secondary); }
+      .imp-settings { margin-top: 18px; }
+      .imp-related { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 70; max-width: 560px; background: var(--bg-surface-raised); border: 1px solid var(--warning-border); border-radius: 8px; padding: 10px 14px; font-size: 12px; color: var(--text-primary); box-shadow: var(--shadow-pop); }
       .vt-toast { position: fixed; right: 20px; bottom: 20px; z-index: 1000; max-width: 460px; display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border-radius: 9px; background: var(--success-bg); border: 1px solid var(--success-border); color: var(--success-text); font-size: 13px; box-shadow: var(--shadow-pop); }
       @media (max-width: 640px) { .vs-check-grid { grid-template-columns: 1fr 1fr; } }
       .vs-table thead .ewt-grp-other { background: var(--grp-other); }
