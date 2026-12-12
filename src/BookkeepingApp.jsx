@@ -2037,7 +2037,7 @@ export function Field({ value, onChange, type = "text", options = [], align, pla
   if (type === "percent") {
     return <PercentField value={value} onChange={onChange} align={align} disabled={disabled} />;
   }
-  return <input type="text" className={base} value={value ?? ""} placeholder={placeholder} list={list} onChange={(e) => onChange(e.target.value)} disabled={disabled} />;
+  return <input type="text" className={base} value={value ?? ""} title={value ? String(value) : undefined} placeholder={placeholder} list={list} onChange={(e) => onChange(e.target.value)} disabled={disabled} />;
 }
 
 function ReadCell({ children, align }) {
@@ -2735,7 +2735,7 @@ function Dashboard({ data, postings, coaMap, onLoadSample }) {
       </div>
 
       <div className="chart-grid">
-        <div className="chart-card">
+        <div className="chart-card span2">
           <div className="chart-title">Monthly Sales Trend</div>
           <ResponsiveContainer width="100%" height={260}>
             <BarChart data={monthly} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
@@ -3980,12 +3980,12 @@ function SalesPage({ data, setData }) {
             <thead>
               <tr>
                 <th style={{width:32}}><SelectAllCheckbox ids={pg.pageRows.map((r) => r.id)} selected={sel.selected} toggleAll={sel.toggleAll} /></th>
-                <th style={{minWidth:120}}>Date</th><th style={{minWidth:100}}>SI/OR No.</th><th style={{minWidth:180}}>Customer Name</th>
-                <th style={{minWidth:120}}>TIN</th><th style={{minWidth:170}}>Address</th><th style={{minWidth:180}}>Description</th>
-                <th style={{minWidth:110}} className="num-head">VATable Sales</th><th style={{minWidth:110}} className="num-head">VAT-Exempt</th>
-                <th style={{minWidth:110}} className="num-head">Zero-Rated</th><th style={{minWidth:110}} className="num-head">Output VAT</th>
-                <th style={{minWidth:110}} className="num-head">Total</th><th style={{minWidth:90}}>Terms</th>
-                <th style={{minWidth:170}}>Account</th><th style={{minWidth:130}}>Bank Account</th><th style={{width:36}}></th>
+                <th style={{minWidth:88}}>Date</th><th style={{minWidth:74}}>SI/OR No.</th><th style={{minWidth:120,width:"14%"}}>Customer Name</th>
+                <th style={{minWidth:100}}>TIN</th><th style={{minWidth:90,width:"10%"}}>Address</th><th style={{minWidth:90,width:"10%"}}>Description</th>
+                <th style={{minWidth:86}} className="num-head">VATable</th><th style={{minWidth:72}} className="num-head">Exempt</th>
+                <th style={{minWidth:72}} className="num-head">Zero-Rated</th><th style={{minWidth:80}} className="num-head">Output VAT</th>
+                <th style={{minWidth:96}} className="num-head">Total</th><th style={{minWidth:64}}>Terms</th>
+                <th style={{minWidth:110,width:"9%"}}>Account</th><th style={{minWidth:100}}>Bank</th><th style={{width:52}}></th>
               </tr>
             </thead>
             <tbody>
@@ -9507,19 +9507,21 @@ function Style() {
         color: var(--ink);
         background: var(--paper);
         display: flex;
-        min-height: 100%;
+        height: 100vh;
+        height: 100dvh;
         width: 100%;
+        overflow: hidden;
         position: relative;
       }
+      html, body, #root { height: 100%; margin: 0; }
       .ph-books * { box-sizing: border-box; }
       .ph-books.boot { align-items: center; justify-content: center; min-height: 480px; }
       .boot-card { font-family: 'Fraunces', serif; font-size: 18px; color: var(--green-deep); }
 
       /* Sidebar */
       .sidebar {
-        width: 248px; flex-shrink: 0; background: linear-gradient(180deg, var(--green-deep), var(--green));
-        color: #E8F1FC; display: flex; flex-direction: column; min-height: 100%;
-        position: sticky; top: 0; align-self: flex-start; height: 100vh; max-height: 900px;
+        width: 208px; flex-shrink: 0; background: linear-gradient(180deg, var(--green-deep), var(--green));
+        color: #E8F1FC; display: flex; flex-direction: column; height: 100%; min-height: 0;
       }
       .brand { display: flex; align-items: center; gap: 10px; padding: 20px 18px 16px; border-bottom: 1px solid rgba(255,255,255,0.14); }
       .brand-mark { width: 34px; height: 34px; border-radius: 8px; display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
@@ -9575,14 +9577,24 @@ function Style() {
       .scrim { display: none; }
 
       /* Main */
-      .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+      .main { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow-y: auto; overflow-x: hidden; }
       .topbar { display: none; align-items: center; gap: 10px; padding: 12px 16px; background: var(--white); border-bottom: 1px solid var(--line-soft); position: sticky; top: 0; z-index: 5; }
       .nav-open { background: none; border: none; cursor: pointer; color: var(--green-deep); }
       .topbar-title { font-family: 'Fraunces', serif; font-weight: 600; font-size: 14px; }
       .topbar-tin { font-size: 11px; color: var(--ink-soft); margin-left: auto; font-family: 'IBM Plex Mono', monospace; }
-      .content { padding: 32px 40px 60px; max-width: 1240px; width: 100%; margin: 0 auto; }
+      .content { padding: 20px 24px 20px; width: 100%; flex: 1 0 auto; }
+      @media (max-width: 1279px) { .content { padding: 16px 16px 16px; } }
+      /* Pages built around a journal/master table fill the window: the table body scrolls inside its card,
+         header and totals rows stay pinned, so the page itself doesn't scroll. */
+      .content:has(> div > .ledger-wrap) { height: 100%; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+      .content:has(> div > .ledger-wrap) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+      .content:has(> div > .ledger-wrap) > div > * { flex-shrink: 0; }
+      .content:has(> div > .ledger-wrap) > div > .ledger-wrap { flex: 1 1 auto; flex-shrink: 1; min-height: 260px; display: flex; flex-direction: column; margin-bottom: 0; }
+      .ledger-wrap > .table-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+      .table-scroll tfoot td { position: sticky; bottom: 0; z-index: 2; }
+      .ledger-table td input.ledger-field:not(.num) { text-overflow: ellipsis; }
 
-      .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
+      .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
       .section-icon { width: 38px; height: 38px; border-radius: 9px; background: var(--paper-deep); border: 1px solid var(--line); color: var(--green); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
       .section-head h1 { font-family: 'Fraunces', serif; font-size: 22px; font-weight: 600; margin: 0 0 4px; color: var(--green-deep); }
       .section-head p { font-size: 13px; color: var(--ink-soft); margin: 0; max-width: 560px; line-height: 1.5; }
@@ -9736,15 +9748,16 @@ function Style() {
       .ml-line-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
       .ml-line-foot { margin-top: 10px; font-size: 11.5px; color: var(--ink-soft); font-family: 'IBM Plex Mono', monospace; }
 
-      .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 22px; }
+      .kpi-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; margin-bottom: 22px; }
       .kpi-card { background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
       .kpi-label { font-size: 11.5px; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 6px; }
       .kpi-value { font-family: 'IBM Plex Mono', monospace; font-size: 22px; font-weight: 500; color: var(--green-deep); }
       .kpi-value.neg { color: var(--red); }
 
-      .chart-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+      .chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
       .chart-card { background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
       .chart-card.wide { grid-column: 1 / -1; }
+      @media (min-width: 1280px) { .chart-card.span2 { grid-column: span 2; } }
       .chart-title { font-size: 12.5px; font-weight: 600; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 10px; }
       .chart-empty { display: flex; align-items: center; justify-content: center; height: 220px; color: var(--ink-soft); font-size: 12.5px; }
 
@@ -9802,9 +9815,9 @@ function Style() {
       .gj-search-amount { text-align: right; font-family: 'IBM Plex Mono', monospace; color: var(--green-deep); font-weight: 600; }
       .table-scroll { overflow-x: auto; border-radius: 7px; }
       table.ledger-table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
-      .ledger-table thead th { background: var(--paper-deep); color: var(--green-deep); font-weight: 600; text-align: left; padding: 9px 10px; border-bottom: 2px solid var(--line); position: sticky; top: 0; white-space: nowrap; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.02em; }
+      .ledger-table thead th { background: var(--paper-deep); color: var(--green-deep); font-weight: 600; text-align: left; padding: 9px 8px; border-bottom: 2px solid var(--line); position: sticky; top: 0; z-index: 3; white-space: nowrap; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.02em; }
       .ledger-table thead th.num-head { text-align: right; }
-      .ledger-table tbody td { border-bottom: 1px solid var(--line-soft); padding: 2px 4px; vertical-align: middle; }
+      .ledger-table tbody td { border-bottom: 1px solid var(--line-soft); padding: 2px 3px; vertical-align: middle; }
       .ledger-table tbody tr:hover { background: #FAFCFF; }
       .ledger-table tbody tr:nth-child(even) { background: rgba(31,92,76,0.025); }
       .ledger-table tfoot td { padding: 9px 10px; border-top: 2px solid var(--line); font-weight: 600; background: var(--paper-deep); }
@@ -9813,7 +9826,7 @@ function Style() {
       .empty-row, .empty-panel { text-align: center; color: var(--ink-soft); font-size: 12.5px; padding: 26px 10px; }
       .empty-panel { background: var(--white); border: 1px dashed var(--line); border-radius: 10px; }
 
-      .ledger-field { width: 100%; background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 7px 8px; font-size: 12.5px; font-family: inherit; color: var(--ink); outline: none; }
+      .ledger-field { width: 100%; min-width: 0; background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 7px 6px; font-size: 12.5px; font-family: inherit; color: var(--ink); outline: none; }
       .ledger-field:hover { border-color: var(--line); }
       .ledger-field:focus { border-color: var(--green); background: var(--paper-deep); }
       .ledger-field.num { font-family: 'IBM Plex Mono', monospace; text-align: right; }
@@ -9858,7 +9871,7 @@ function Style() {
       .bs-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
 
       /* Profit & Loss — dark report skin */
-      .pnl-shell { --pnl-bg-1: #0B1220; --pnl-bg-2: #121a2e; --pnl-bg-3: #1a2338; --pnl-border: #2a3550;
+      .pnl-shell { max-width: 1280px; --pnl-bg-1: #0B1220; --pnl-bg-2: #121a2e; --pnl-bg-3: #1a2338; --pnl-border: #2a3550;
         --pnl-text: #E8EDF7; --pnl-text-dim: #8b9ab3; --pnl-link: #6AA3FF; --pnl-accent: #3B82F6;
         border-radius: 12px; overflow: hidden; font-family: 'IBM Plex Sans', sans-serif; box-shadow: 0 8px 28px rgba(11,18,32,0.18); }
       .pnl-toolbar { background: var(--pnl-bg-1); color: var(--pnl-text); padding: 14px 18px 16px; }
@@ -9902,7 +9915,7 @@ function Style() {
         .pnl-card { padding: 16px 14px 10px; }
       }
 
-      @media (max-width: 900px) {
+      @media (max-width: 1023px) {
         .sidebar { position: fixed; left: -260px; top: 0; height: 100%; z-index: 30; transition: left 0.2s ease; width: 250px; box-shadow: 4px 0 24px rgba(0,0,0,0.2); }
         .sidebar.open { left: 0; }
         .nav-close { display: block; }
