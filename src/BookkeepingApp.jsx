@@ -2503,6 +2503,16 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
   const [saveState, setSaveState] = useState("idle"); // idle | saving | saved
   // Income Statement view, dates and expanded rows — kept while other pages are open, per client.
   const [pnlUi, setPnlUi] = useState({ clientId: null, ui: null });
+  // An entry opened from a report: its book shows only that entry until the user goes back or shows all.
+  const [focusEntry, setFocusEntry] = useState(null); // { clientId, journalKey, rowId, ref, from, fromLabel }
+  const openEntry = (from, fromLabel) => (p) => {
+    setFocusEntry({ clientId, journalKey: p.journalKey, rowId: p.rowId, ref: p.ref, from, fromLabel });
+    setPage(p.journalKey);
+    const main = document.querySelector(".main");
+    if (main) main.scrollTop = 0;
+  };
+  const focus = focusEntry && focusEntry.clientId === clientId && focusEntry.journalKey === page ? focusEntry : null;
+  const focusId = focus ? focus.rowId : null;
 
   // Tracks the last document we know Firestore holds, so the debounced save can
   // skip no-op writes (and the echo of our own snapshot) instead of looping.
@@ -2653,7 +2663,7 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
               <div className="nav-group-label">{g.group}</div>
               {g.items.map((it) => (
                 <button key={it.key} className={"nav-item" + (page === it.key ? " active" : "")}
-                  onClick={() => { setPage(it.key); setNavOpen(false); }}>
+                  onClick={() => { setPage(it.key); setFocusEntry(null); setNavOpen(false); }}>
                   <it.icon size={16} strokeWidth={2} /><span>{navLabel(it, data.company)}</span>
                 </button>
               ))}
@@ -2680,6 +2690,13 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           <div className="topbar-tin">{data.company.tin ? `TIN: ${data.company.tin}` : ""}</div>
         </div>
         <div className="content">
+          {focus && (
+            <div className="focus-bar">
+              <button className="io-btn accent" onClick={() => { setPage(focus.from); setFocusEntry(null); }}>← Back to {focus.fromLabel}</button>
+              <span>Showing only <strong>{focus.ref || "the selected entry"}</strong></span>
+              <button className="io-btn" onClick={() => setFocusEntry(null)}>Show all entries</button>
+            </div>
+          )}
           {page === "dashboard" && <Dashboard data={data} postings={postings} coaMap={coaMap} onLoadSample={loadSample} />}
           {page === "company" && <CompanyPage data={data} setData={guardedSetData} saveState={saveState} />}
           {page === "coa" && <CoaPage data={data} setData={guardedSetData} />}
@@ -2688,12 +2705,12 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "items" && <ItemRecordPage data={data} setData={guardedSetData} />}
           {page === "atc" && <AtcReferencePage data={data} setData={guardedSetData} />}
           {page === "vattypes" && <VatTypesPage data={data} setData={guardedSetData} />}
-          {page === "sales" && <SalesPage data={data} setData={guardedSetData} />}
+          {page === "sales" && <SalesPage data={data} setData={guardedSetData} focusId={focusId} />}
           {page === "creditmemos" && <CreditMemosPage data={data} setData={guardedSetData} onNavigate={setPage} />}
-          {page === "purchases" && <PurchasesPage data={data} setData={guardedSetData} onNavigate={setPage} />}
-          {page === "disbursements" && <DisbursementsPage data={data} setData={guardedSetData} onNavigate={setPage} />}
-          {page === "receipts" && <ReceiptsPage data={data} setData={guardedSetData} />}
-          {page === "generaljournal" && <GeneralJournalPage data={data} setData={guardedSetData} onNavigate={setPage} />}
+          {page === "purchases" && <PurchasesPage data={data} setData={guardedSetData} onNavigate={setPage} focusId={focusId} />}
+          {page === "disbursements" && <DisbursementsPage data={data} setData={guardedSetData} onNavigate={setPage} focusId={focusId} />}
+          {page === "receipts" && <ReceiptsPage data={data} setData={guardedSetData} focusId={focusId} />}
+          {page === "generaljournal" && <GeneralJournalPage data={data} setData={guardedSetData} onNavigate={setPage} focusId={focusId} />}
           {page === "pettycash" && <PettyCashPage data={data} setData={guardedSetData} />}
           {page === "fixedassets" && <FixedAssetLedgerPage data={data} setData={guardedSetData} />}
           {page === "generalledger" && <GeneralLedgerDetailPage data={data} postings={postings} coaMap={coaMap} />}
@@ -2703,7 +2720,7 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "transactions" && <TransactionDetailsPage data={data} setData={guardedSetData} postings={postings} coaMap={coaMap} />}
           {page === "trial" && <TrialBalancePage data={data} postings={postings} coaMap={coaMap} />}
           {page === "income" && <IncomeStatementPage key={clientId} data={data} setData={guardedSetData} postings={postings}
-            ui={pnlUi.clientId === clientId ? pnlUi.ui : null} setUi={(ui) => setPnlUi({ clientId, ui })} />}
+            ui={pnlUi.clientId === clientId ? pnlUi.ui : null} setUi={(fn) => setPnlUi((p) => ({ clientId, ui: fn(p.clientId === clientId ? p.ui : null) }))} onOpenEntry={openEntry("income", "Income Statement")} />}
           {page === "balance" && <BalanceSheetPage data={data} postings={postings} coaMap={coaMap} />}
           {page === "apaging" && <AgingReportPage data={data} side="AP" />}
           {page === "araging" && <AgingReportPage data={data} side="AR" />}
@@ -3430,6 +3447,12 @@ function findEntryGroup(rows, row, refKey, partyKey) {
     && MULTI_LINE_REF_SUFFIX.test(r[refKey] || "") && stripLineRefSuffix(r[refKey]) === base);
 }
 
+// The rows of one entry, for a book opened at that entry from a report.
+function focusedRows(rows, id, refKey, partyKey) {
+  const row = rows.find((r) => r.id === id);
+  return row ? findEntryGroup(rows, row, refKey, partyKey) : [];
+}
+
 // Puts newRows where the first of the old rows sat, so an edited entry keeps its place in the journal.
 function replaceEntryRows(rows, oldIds, newRows) {
   const ids = new Set(oldIds);
@@ -4144,7 +4167,7 @@ function QuickFixModal({ data, count, onCancel, onApply }) {
   );
 }
 
-function SalesPage({ data, setData }) {
+function SalesPage({ data, setData, focusId }) {
   const acctOptions = data.coa.filter((a) => a.type === "Revenue").map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
   const custOptions = data.customers.map((c) => c.name).filter(Boolean);
@@ -4179,7 +4202,7 @@ function SalesPage({ data, setData }) {
     setConfirmDeleteOpen(false);
   };
 
-  const filteredRows = useMemo(() => data.sales.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["siNo","customer","tin","address","desc"], search)), [data.sales, filter, search]);
+  const filteredRows = useMemo(() => focusId ? focusedRows(data.sales, focusId, "siNo", "customer") : data.sales.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["siNo","customer","tin","address","desc"], search)), [data.sales, filter, search, focusId]);
   const totals = filteredRows.reduce((a, r) => ({
     vatable: a.vatable + num(r.vatable), exempt: a.exempt + num(r.exempt), zeroRated: a.zeroRated + num(r.zeroRated),
     outputVat: a.outputVat + num(r.outputVat), total: a.total + num(r.total),
@@ -4281,7 +4304,7 @@ function SalesPage({ data, setData }) {
 
 /* ============================== PURCHASE JOURNAL ============================== */
 
-function PurchasesPage({ data, setData, onNavigate }) {
+function PurchasesPage({ data, setData, onNavigate, focusId }) {
   const acctOptions = data.coa.filter((a) => ["Cost of Sales","Expense","Asset"].includes(a.type)).map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
   const suppNames = data.suppliers.map((s) => s.name).filter(Boolean);
@@ -4331,7 +4354,7 @@ function PurchasesPage({ data, setData, onNavigate }) {
     sel.clear();
   };
 
-  const filteredRows = useMemo(() => data.purchases.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["invNo","supplier","tin","address","desc","itemCode","vatType"], search)), [data.purchases, filter, search]);
+  const filteredRows = useMemo(() => focusId ? focusedRows(data.purchases, focusId, "invNo", "supplier") : data.purchases.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["invNo","supplier","tin","address","desc","itemCode","vatType"], search)), [data.purchases, filter, search, focusId]);
   const totals = filteredRows.reduce((a, r) => ({
     vatable: a.vatable + num(r.vatable), nonvat: a.nonvat + num(r.nonvat), inputVat: a.inputVat + num(r.inputVat),
     total: a.total + num(r.total), ewt: a.ewt + num(r.ewt), net: a.net + num(r.net),
@@ -4450,7 +4473,7 @@ function PurchasesPage({ data, setData, onNavigate }) {
 
 /* ============================== CASH DISBURSEMENTS ============================== */
 
-function DisbursementsPage({ data, setData, onNavigate }) {
+function DisbursementsPage({ data, setData, onNavigate, focusId }) {
   const acctOptions = data.coa.filter((a) => a.type === "Expense" || a.type === "Asset" || a.type === "Liability").map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
   const suppOptions = data.suppliers.map((s) => s.name).filter(Boolean);
@@ -4485,7 +4508,7 @@ function DisbursementsPage({ data, setData, onNavigate }) {
     sel.clear();
     setConfirmDeleteOpen(false);
   };
-  const filteredRows = useMemo(() => data.disbursements.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["cvNo","vendor","desc","tin"], search)), [data.disbursements, filter, search]);
+  const filteredRows = useMemo(() => focusId ? focusedRows(data.disbursements, focusId, "cvNo", "vendor") : data.disbursements.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["cvNo","vendor","desc","tin"], search)), [data.disbursements, filter, search, focusId]);
   const totals = filteredRows.reduce((a, r) => ({ amount: a.amount + num(r.amount), ewt: a.ewt + num(r.ewt), net: a.net + num(r.net) }), { amount: 0, ewt: 0, net: 0 });
   const emptyMsg = data.disbursements.length === 0 ? "No disbursements logged yet — add your first row above." : "No disbursements match this filter.";
   const exportHook = useJournalExport("disbursements", data, filteredRows, coaByCode);
@@ -5028,7 +5051,7 @@ function PettyCashPage({ data, setData }) {
 
 /* ============================== CASH RECEIPTS ============================== */
 
-function ReceiptsPage({ data, setData }) {
+function ReceiptsPage({ data, setData, focusId }) {
   const acctOptions = data.coa.map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
   const custOptions = data.customers.map((c) => c.name).filter(Boolean);
@@ -5067,7 +5090,7 @@ function ReceiptsPage({ data, setData }) {
     sel.clear();
     setConfirmDeleteOpen(false);
   };
-  const filteredRows = useMemo(() => data.receipts.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["orNo","from","desc"], search)), [data.receipts, filter, search]);
+  const filteredRows = useMemo(() => focusId ? focusedRows(data.receipts, focusId, "orNo", "from") : data.receipts.filter((r) => matchesPeriod(r.date, filter) && matchesSearch(r, ["orNo","from","desc"], search)), [data.receipts, filter, search, focusId]);
   const totals = filteredRows.reduce((a, r) => ({ amount: a.amount + num(r.amount), cwt: a.cwt + num(r.cwt), net: a.net + num(r.net) }), { amount: 0, cwt: 0, net: 0 });
   const emptyMsg = data.receipts.length === 0 ? "No receipts logged yet — add your first row above." : "No receipts match this filter.";
   const exportHook = useJournalExport("receipts", data, filteredRows, coaByCode);
@@ -5159,7 +5182,7 @@ function ReceiptsPage({ data, setData }) {
 
 /* ============================== GENERAL JOURNAL ============================== */
 
-function GeneralJournalPage({ data, setData, onNavigate }) {
+function GeneralJournalPage({ data, setData, onNavigate, focusId }) {
   const acctOptions = data.coa.map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
   const importHook = useJournalImport("generaljournal", data, ({ newVouchers }) => setData((d) => ({ ...d, generalJournal: [...d.generalJournal, ...newVouchers] })));
@@ -5187,7 +5210,7 @@ function GeneralJournalPage({ data, setData, onNavigate }) {
     setConfirmDeleteOpen(false);
   };
 
-  const filteredVouchers = useMemo(() => data.generalJournal.filter((jv) => matchesPeriod(jv.date, filter)), [data.generalJournal, filter]);
+  const filteredVouchers = useMemo(() => data.generalJournal.filter((jv) => focusId ? jv.id === focusId : matchesPeriod(jv.date, filter)), [data.generalJournal, filter, focusId]);
   const emptyMsg = data.generalJournal.length === 0 ? "No journal vouchers yet — add one above." : "No vouchers match this filter.";
   const exportHook = useJournalExport("generaljournal", data, filteredVouchers, coaByCode);
   const pg = usePagination(filteredVouchers);
@@ -11781,6 +11804,7 @@ function Style() {
       .io-select { background: var(--white); border: 1px solid var(--line); color: var(--ink); font-size: 12px; padding: 7px 10px; border-radius: 7px; }
       .period-filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .row-check { width: 15px; height: 15px; accent-color: var(--green); cursor: pointer; }
+      .focus-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; font-size: 12.5px; }
       tr.row-selected, .jv-card.row-selected { background: var(--paper-deep); }
       .selection-bar { display: flex; align-items: center; gap: 12px; background: var(--paper-deep); border: 1px solid var(--line); border-left: 3px solid var(--green); border-radius: 8px; padding: 9px 14px; margin-bottom: 10px; font-size: 12.5px; color: var(--green-deep); font-weight: 500; flex-wrap: wrap; }
       .selection-actions { display: flex; gap: 8px; margin-left: 4px; flex-wrap: wrap; }
@@ -12204,7 +12228,7 @@ export {
   fmt, fmtPlain, fmtParen, fmtAcct, num, round2, MONTHS, QUARTERS, getAvailableYears, pad2, uid, todayMDY, todayFileStamp,
   parseAppDate, toMDY, monthEnd, inRange, BANK_ACCOUNTS, NumberField, SectionHeader, ReadCell, ConfirmModal,
   AddRowBtn, DelBtn, SearchBar, matchesSearch, useRowSelection, SelectAllCheckbox, RowCheckbox, SelectionBar,
-  usePagination, PageSizeSelect, PaginationBar, ImportExportBar, ImportStatus, useJournalImport, ExportBar, ExportStatus,
+  companyHeaderLines, usePagination, PageSizeSelect, PaginationBar, ImportExportBar, ImportStatus, useJournalImport, ExportBar, ExportStatus,
   useJournalExport, useReportExport, loadJsPDF, withTimeout, buildFilingDetails, reliefFormatTIN, reliefPadBranch,
   normalizeTin, renderAlphalistSchedulePdf, computeEwtSchedule, ewtSourceRows, buildQapRows, computeVatSchedule,
   aggregateVatByYear, purchaseSlspiField, CommitOnBlurDate, computeEmployeeRow, EMP_STATUS_OPTIONS,
