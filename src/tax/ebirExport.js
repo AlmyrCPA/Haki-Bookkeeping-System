@@ -11,7 +11,8 @@ const esc = (s) => String(s).replace(/[^A-Za-z0-9@*_+\-./]/g, (c) => {
   const n = c.charCodeAt(0), h = n.toString(16).toUpperCase();
   return n < 256 ? '%' + h.padStart(2, '0') : '%u' + h.padStart(4, '0');
 });
-const entity = (s) => s.replace(/[&<>]|[^\x20-\x7e]/g, (c) => `&#${c.charCodeAt(0)};`);
+// Real saves keep & and letters such as Ñ as they are (one byte each) in the page 2 name.
+const entity = (s) => s.replace(/[<>]|[^\x20-\x7e\xa0-\xff]/g, (c) => `&#${c.charCodeAt(0)};`);
 const group = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 /** Formats centavos the way the field expects: 1,234.56 or whole pesos (50 centavos rounds up). */
@@ -30,13 +31,13 @@ export const isAmountField = (f) => f.type === 'text' && (f.default === '0.00' |
  * @param {object} layouts parsed ebir-layouts.json
  * @param {string} form    key in layouts, e.g. '2550Qv2024'
  * @param {object} r
- *   taxpayer  { tin, branchCode, rdoCode, name, address, zip, phone, email, lineOfBusiness }
+ *   taxpayer  { tin, branchCode, rdoCode, name, name2 (page 2 of the 2550Q), address, zip, phone, email, lineOfBusiness }
  *   period    { year, month, quarter } - month is the year-end month on income tax, VAT and percentage tax returns
  *   amended   boolean;  amendmentNo number
  *   amounts   { fieldId: centavos }
  *   values    { fieldId: text | option value | true }  - text, dropdowns, radio buttons, checkboxes
  *   atcRows   1601EQ: [{ atc, base, withheld }] with category 'P' or 'G'; 2551Q: [{ atc, rate, base, due }]
- *   rows      extra repeated rows: { 'txtDatePurchase1': ['..', '..'] }
+ *   rows      repeated rows, one group per schedule: [{ 'txtDatePurchase1': ['..', '..'], .. }]
  * Field ids may omit the form prefix.
  */
 export function buildDraft(layouts, form, r) {
@@ -69,7 +70,7 @@ export function buildDraft(layouts, form, r) {
   out.set(H.address[0], up(T.address));
   out.set(H.amended[0], !!r.amended); out.set(H.amended[1], !r.amended);
   H.quarter?.forEach((id, i) => out.set(id, i + 1 === p.quarter));
-  const copy = { tin1: tin[0], tin2: tin[1], tin3: tin[2], branch: T.branchCode, name: up(T.name) };
+  const copy = { tin1: tin[0], tin2: tin[1], tin3: tin[2], branch: T.branchCode, name: up(T.name), name2: up(T.name2 ?? T.name) };
   for (const [id, k] of Object.entries(H.copies)) out.set(id, copy[k]);
 
   // Amounts and other values
@@ -99,7 +100,6 @@ export function buildDraft(layouts, form, r) {
   }
 
   // Alphanumeric tax code rows
-  const extra = [];
   const atcBlock = [], atcTicks = [];
   if (form === '1601EQ') {
     const list = L.atc[r.category] ?? [];
@@ -130,18 +130,22 @@ export function buildDraft(layouts, form, r) {
       out.set(id('txtATCAmt'), formatAmount(x.base, { default: '0.00' })); out.set(id('txtATCDue'), formatAmount(x.due, { default: '0.00' }));
     });
   }
-  // Repeated schedule rows replace the blank ones in the layout
-  const counts = new Set(Object.values(r.rows ?? {}).map((v) => v.length));
-  for (const [base, vals] of Object.entries(r.rows ?? {})) {
-    need(byId.has(`${base}0`), `Unknown repeated field: ${base}`);
-    for (const id of [...out.keys()]) if (id.startsWith(base) && /^\d$/.test(id.slice(base.length))) out.delete(id);
-    vals.forEach((v, i) => extra.push([base + i, up(v)]));
+  // Repeated schedule rows fill the two blank ones in the layout. Later rows follow in the same field order.
+  const after = new Map();
+  for (const g of r.rows ?? []) {
+    const bases = Object.keys(g), n = g[bases[0]].length;
+    need(bases.every((b) => byId.has(`${b}0`)), 'Unknown repeated field.');
+    need(bases.every((b) => g[b].length === n), 'Repeated rows must have the same length.');
+    const more = [];
+    for (let i = 0; i < n; i++) for (const b of bases) {
+      if (byId.has(b + i)) out.set(b + i, up(g[b][i])); else more.push([b + i, up(g[b][i])]);
+    }
+    after.set(bases[bases.length - 1] + '1', more);
   }
-  need(counts.size <= 1 || form === '2550Qv2024', 'Repeated rows must have the same length.');
 
   // Write
   const warnings = [...L.notes];
-  const nameIds = new Set(Object.entries(H.copies).filter(([, k]) => k === 'name').map(([id]) => id));
+  const nameIds = new Set(Object.entries(H.copies).filter(([, k]) => k === 'name' || k === 'name2').map(([id]) => id));
   let body = '';
   const put = (id, v) => { body += `<div>${id}=${v}${id}=</div>\r\n`; };
   // Same field order as a real eBIRForms save: ATC rows before their total, ATC ticks after the payment details.
@@ -150,8 +154,9 @@ export function buildDraft(layouts, form, r) {
     if (e[0] === `${L.prefix}txtTotalOtherTax`) ordered.push(...atcBlock);
     if (e[0] === 'hPartIITableSize') ordered.push(...atcTicks);
     ordered.push(e);
+    if (after.has(e[0])) ordered.push(...after.get(e[0]));
   }
-  for (const [id, v] of [...ordered, ...extra]) {
+  for (const [id, v] of ordered) {
     if (H.address[1] === id) continue; // the second address line is stored with the first
     if (byId.get(id)?.esc || id === H.address[0]) {
       const e = esc(v);
@@ -171,7 +176,7 @@ export function buildDraft(layouts, form, r) {
   const version = r.amended ? `V${r.amendmentNo ?? 1}` : '';
   return {
     filename: `${T.tin}${T.branchCode}-${form}-${period}${version}.xml`,
-    content: `<?xml version='1.0'?>\r\n${body}\r\n${L.trailer}`, // plain text, no BOM
+    content: `<?xml version='1.0'?>\r\n${body}\r\n${L.trailer}`, // one byte per character (Latin-1), no BOM
     warnings,
   };
 }

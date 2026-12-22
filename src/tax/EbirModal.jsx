@@ -5,13 +5,15 @@ import { Field, LabeledField, fmtParen, useOverlayClose } from "../BookkeepingAp
 import { Notice } from "./shared";
 
 const PLACE = { company: "Open Company Details", "c16-sched": "Go to Schedule 1", "c16-header": "Go to the header", "c16-part2": "Go to Part II", "c16-employees": "Go to employees",
-  "ewt-header": "Go to the header", "ewt-atc": "Go to the ATC rows", "ewt-part2": "Go to remittances", atc: "Open ATC Reference" };
+  "ewt-header": "Go to the header", "ewt-atc": "Go to the ATC rows", "ewt-part2": "Go to remittances", atc: "Open ATC Reference",
+  "vat-header": "Go to the header", "vat-relief": "Go to Part I", "vat-part4": "Go to Part IV", "vat-part2": "Go to Part II", "vat-s1": "Go to Schedule 1", "vat-s2": "Go to Schedule 2", "vat-s3": "Go to Schedule 3", "vat-s4": "Go to Schedule 4",
+  "pt-header": "Go to the header", "pt-relief": "Go to Part I", "pt-s1": "Go to Schedule 1", "pt-part2": "Go to Part II" };
 export function EbirModal({ result, formName = "1601-C", version = "1601Cv2018", period, amended, amendNo, onAmendNo, onGo, onClose }) {
   const overlay = useOverlayClose(onClose);
   const [done, setDone] = useState(null);
   const { errors, warnings, draft } = result;
   const download = () => {
-    const url = URL.createObjectURL(new Blob([draft.content], { type: "application/octet-stream" })); // ASCII, no BOM
+    const url = URL.createObjectURL(new Blob([Uint8Array.from(draft.content, (c) => c.charCodeAt(0))], { type: "application/octet-stream" })); // one byte per character, as eBIRForms saves it
     const a = document.createElement("a");
     a.href = url; a.download = draft.filename;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);

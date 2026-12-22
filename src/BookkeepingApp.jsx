@@ -262,7 +262,7 @@ export const emptyCompany = {
   authorizedSignatory: "", signatoryPosition: "", signatoryTin: "", signatureImage: "",
   // Shared by the BIR return tabs (1601-C, 2550Q/2551Q, 0619-E/1601-EQ, 1701Q/1702Q, 1701/1702-RT, 1604-C/E).
   contactNumber: "", email: "", withholdingCategory: "Private", topWithholdingAgent: "No",
-  fiscalYearEndMonth: 12, yearBusinessStarted: "", dateIncorporation: "",
+  taxpayerClassification: "", fiscalYearEndMonth: 12, yearBusinessStarted: "", dateIncorporation: "",
   // Individuals
   dateOfBirth: "", citizenship: "Filipino", civilStatus: "Single", spouseHasIncome: "No",
   spouseName: "", spouseTin: "", spouseEmployer: "", filerKind: "Business", taxRateElection: "Graduated + Itemized",
@@ -3126,6 +3126,7 @@ function CompanyPage({ data, setData, saveState }) {
         <div className="form-grid">
           <LabeledField label="Contact Number"><Field value={c.contactNumber} onChange={(v) => set("contactNumber", v)} /></LabeledField>
           <LabeledField label="Email Address"><Field value={c.email} onChange={(v) => set("email", v)} /></LabeledField>
+          <LabeledField label="Taxpayer Classification (2550-Q)"><Field type="select" value={c.taxpayerClassification} options={["Micro", "Small", "Medium", "Large"]} onChange={(v) => set("taxpayerClassification", v)} /></LabeledField>
           <LabeledField label="Category of Withholding Agent"><Field type="select" value={c.withholdingCategory} options={["Private", "Government"]} onChange={(v) => set("withholdingCategory", v)} /></LabeledField>
           <LabeledField label="Top Withholding Agent?"><Field type="select" value={c.topWithholdingAgent} options={["No", "Yes"]} onChange={(v) => set("topWithholdingAgent", v)} /></LabeledField>
           <LabeledField label="Fiscal Year-End Month"><Field type="select" value={c.fiscalYearEndMonth} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} onChange={(v) => set("fiscalYearEndMonth", Number(v) || 12)} /></LabeledField>

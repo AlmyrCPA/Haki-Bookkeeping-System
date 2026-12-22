@@ -17,8 +17,8 @@ import {
 import { ebir0619e, ebir1601eq } from "./ebirEwt";
 import { EbirModal } from "./EbirModal";
 
-const goTo = (id) => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
-const EbirButton = ({ onClick }) => <button className="io-btn accent" onClick={onClick}><FileText size={13} /> Download eBIRForms File</button>;
+export const goTo = (id) => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
+export const EbirButton = ({ onClick }) => <button className="io-btn accent" onClick={onClick}><FileText size={13} /> Download eBIRForms File</button>;
 
 export const due0619e = (year, monthIdx) => new Date(year, monthIdx + 1, 10);
 export const due1601eq = (year, q) => new Date(year, q * 3 + 1, 0); // last day of the month after the quarter

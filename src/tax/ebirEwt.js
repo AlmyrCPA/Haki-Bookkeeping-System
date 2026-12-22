@@ -6,12 +6,12 @@ import { buildDraft } from "./ebirExport";
 import { rdoOf } from "./ebirMap";
 import layouts from "./ebirLayouts.json";
 
-const cents = (v) => Math.round(num(v) * 100);
-const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+export const cents = (v) => Math.round(num(v) * 100);
+export const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const digits = (s) => String(s ?? "").replace(/\D/g, "");
-const peso = (v) => num(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const peso = (v) => num(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function common(data, calc) {
+export function common(data, calc) {
   const i = companyInfo(data);
   return {
     i, category: String(i.category).toLowerCase() === "government" ? "G" : "P",
@@ -23,21 +23,21 @@ function common(data, calc) {
 }
 
 // errors: [{ text, place }]. The builder's own checks are added; most of those are about Company Details.
-function finish(form, input, errors, warnings, i, rows) {
+export function finish(form, input, errors, warnings, i, rows, atcPlace = "ewt-atc") {
   if (i.email && /[\s<>&=]|[^\x20-\x7e]/.test(String(i.email).trim())) errors.push({ text: "Email address is invalid.", place: "company" });
   if (oneLine(i.address).length > 150) errors.push({ text: "Registered address is over 150 characters.", place: "company" });
   let draft = null;
   try { draft = buildDraft(layouts, form, input); } catch (e) {
     if (!e.errors) throw e;
     const seen = errors.some((x) => /^Email/.test(x.text));
-    e.errors.filter((t) => !(seen && /mail/i.test(t))).forEach((t) => errors.push({ text: t, place: /TIN|Branch|RDO|name|address|ZIP|Contact|txt(ZipCode|TelNum|Email)/i.test(t) ? "company" : /ATC/.test(t) ? "ewt-atc" : null }));
+    e.errors.filter((t) => !(seen && /mail/i.test(t))).forEach((t) => errors.push({ text: t, place: /TIN|Branch|RDO|name|address|ZIP|Contact|txt(ZipCode|TelNum|Email)|telNo/i.test(t) ? "company" : /ATC/.test(t) ? atcPlace : null }));
   }
   if (errors.length) return { errors, warnings: [], draft: null };
   if (!i.email) warnings.push("There is no email address in Company Details. eBIRForms needs one in the client's profile.");
   return { errors: [], warnings: [...new Set([...draft.warnings.filter((w) => !/^ATC rows are created/.test(w)), ...warnings])], draft: { ...draft, rows } };
 }
-const future = (year, month, today) => year * 12 + month > today.getFullYear() * 12 + today.getMonth() + 1;
-const mustBePositive = (calc, items, place) => items.filter(([k]) => num(calc.v[k]) < 0).map(([, no]) => ({ text: `Item ${no} can't be negative.`, place }));
+export const future = (year, month, today) => year * 12 + month > today.getFullYear() * 12 + today.getMonth() + 1;
+export const mustBePositive = (calc, items, place) => items.filter(([k]) => num(calc.v[k]) < 0).map(([, no]) => ({ text: `Item ${no} can't be negative.`, place }));
 
 export function ebir0619e({ data, form, calc, year, monthIdx, anyTax, due }, today = new Date()) {
   const { i, category, head } = common(data, calc), errors = [], warnings = [];
