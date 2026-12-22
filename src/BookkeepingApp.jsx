@@ -25,6 +25,7 @@ import { IncomeAnnualPage } from "./tax/IncomeAnnual";
 import { AnnualInfoPage, downloadEmployeeAlphalistPdf } from "./tax/AnnualInfo";
 import { IncomeStatementPage } from "./pnl/IncomeStatementPage";
 import { isClosingEntry } from "./pnl/closing";
+import { recordJournalEdits, EditNote } from "./journalEdits";
 import { inventoryMismatches, laterInventoryEntry } from "./pnl/inventory";
 
 /* ============================== CONSTANTS ============================== */
@@ -2524,6 +2525,8 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
   // Load + live sync — replaces window.storage.get / localStorage.getItem.
   // Switching clients just re-points this listener at the new clientId.
   useEffect(() => {
+    setPnlUi({ clientId: null, ui: null });
+    setFocusEntry(null);
     if (!clientId) { setLoaded(false); return; }
     setLoaded(false);
     lastSyncedRef.current = null;
@@ -2623,7 +2626,8 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
     setData((prev) => {
       const next = typeof update === "function" ? update(prev) : update;
       const hits = lockViolations(prev, next, prev.lockPeriod);
-      if (!hits.length) return next;
+      // The edit history is saved with the edit itself, whichever page made it.
+      if (!hits.length) return recordJournalEdits(prev, next, currentUserLabel());
       const text = `Not saved — the books are locked through ${lockLabel(prev.lockPeriod)} (${hits.join(", ")} affected). Move the lock period in Settings to change them.`;
       setTimeout(() => {
         setLockMsg(text);
@@ -3863,7 +3867,7 @@ function JournalVoucherModal({ data, onCancel, onSubmit, nextJvNo, initial, titl
   const [particulars, setParticulars] = useState(initial?.particulars || "");
   const [lines, setLines] = useState(
     initial?.lines && initial.lines.length
-      ? initial.lines.map((l) => ({ id: uid(), account: l.account, debit: l.debit, credit: l.credit }))
+      ? initial.lines.map((l) => ({ id: (initial.id && l.id) || uid(), account: l.account, debit: l.debit, credit: l.credit })) // a copy gets new line ids
       : [{ id: uid(), account: "", debit: 0, credit: 0 }, { id: uid(), account: "", debit: 0, credit: 0 }]
   );
   const updateLine = (id, patch) => setLines((ls) => ls.map((l) => l.id === id ? { ...l, ...patch } : l));
@@ -3876,7 +3880,7 @@ function JournalVoucherModal({ data, onCancel, onSubmit, nextJvNo, initial, titl
   const closing = isClosingEntry({ closingEntry: closingChoice, particulars, lines, inventoryPosting: initial?.inventoryPosting }, Object.fromEntries(data.coa.map((a) => [a.code, a])));
   return (
     <EntryModalShell title={title || "Add Journal Voucher"} submitLabel={submitLabel || "Add voucher"} onCancel={onCancel} lockDates={[date, initial && initial.id && initial.date]}
-      onSubmit={() => onSubmit({ id: uid(), jvNo, date, particulars, lines: lines.map((l) => ({ id: uid(), account: l.account, debit: num(l.debit), credit: num(l.credit) })), ...(closingChoice === undefined ? {} : { closingEntry: closingChoice }) })}>
+      onSubmit={() => onSubmit({ id: uid(), jvNo, date, particulars, lines: lines.map((l) => ({ id: l.id, account: l.account, debit: num(l.debit), credit: num(l.credit) })), ...(closingChoice === undefined ? {} : { closingEntry: closingChoice }) })}>
       <LabeledField label="JV No."><Field value={jvNo} onChange={(v) => { setJvNo(v); setJvNoTouched(true); }} placeholder="JV-2026-001" /></LabeledField>
       <LabeledField label="Date"><Field type="date" value={date} onChange={setDate} /></LabeledField>
       <LabeledField label="Particulars" wide><Field value={particulars} onChange={setParticulars} placeholder="Particulars / description of entry" /></LabeledField>
@@ -3937,6 +3941,7 @@ function JournalPreviewModal({ voucher, coaByCode, onClose, onCopy }) {
               </tbody>
               <tfoot><tr><td className="totals-label">Total</td><td className="num">{fmt(debitSum)}</td><td className="num">{fmt(creditSum)}</td></tr></tfoot>
             </table>
+            <EditNote edits={voucher.edits} coaByCode={coaByCode} />
           </div>
         </div>
         <div className="modal-foot">
@@ -4688,12 +4693,31 @@ function insertByDate(rows, incoming) {
 
 // Inline date cell that commits on blur, so the date-sorted table doesn't reorder (and steal
 // focus) on every keystroke.
-function CommitOnBlurDate({ value, onCommit }) {
+function CommitOnBlurDate({ value, onCommit, disabled }) {
   const [v, setV] = useState(value || "");
   useEffect(() => { setV(value || ""); }, [value]);
   return (
-    <div onBlur={(e) => { const next = e.target.value ? toMDY(e.target.value) : ""; if (next !== (value || "")) onCommit(next); }}>
-      <Field type="date" value={v} onChange={setV} />
+    <div onBlur={(e) => { const next = e.target.value ? toMDY(e.target.value) : ""; if (next !== (value || "")) { setV(value || ""); onCommit(next); } }}>
+      <Field type="date" value={v} onChange={setV} disabled={disabled} />
+    </div>
+  );
+}
+
+// Inline text / amount cell that saves once, on leaving it, so one edit isn't recorded per keystroke.
+function CommitField({ value, onCommit, ...props }) {
+  const [v, setV] = useState(value);
+  const latest = useRef(value);
+  const change = (x) => { latest.current = x; setV(x); };
+  useEffect(() => { change(value); }, [value]);
+  const same = (a, b) => (props.type === "number" ? num(a) === num(b) : String(a ?? "") === String(b ?? ""));
+  return (
+    <div onBlur={() => {
+      if (same(latest.current, value)) return;
+      const next = props.type === "number" ? num(latest.current) : latest.current;
+      change(value); // shows the saved value again if the books refuse the change (locked period)
+      onCommit(next);
+    }}>
+      <Field {...props} value={v} onChange={change} />
     </div>
   );
 }
@@ -5293,9 +5317,9 @@ function GeneralJournalPage({ data, setData, postings, onNavigate, focusId }) {
               <div key={jv.id} className={"jv-card" + (sel.selected.has(jv.id) ? " row-selected" : "")}>
                 <div className="jv-head">
                   <RowCheckbox id={jv.id} selected={sel.selected} toggle={sel.toggle} />
-                  <Field value={jv.jvNo} onChange={(v) => updateJv(jv.id, { jvNo: v })} placeholder="JV-001" />
-                  <Field type="date" value={jv.date} onChange={(v) => updateJv(jv.id, { date: v })} disabled={!!jv.creditMemoId} />
-                  <Field value={jv.particulars} onChange={(v) => updateJv(jv.id, { particulars: v })} placeholder="Particulars / description of entry" />
+                  <CommitField value={jv.jvNo} onCommit={(v) => updateJv(jv.id, { jvNo: v })} placeholder="JV-001" />
+                  <CommitOnBlurDate value={jv.date} onCommit={(v) => updateJv(jv.id, { date: v })} disabled={!!jv.creditMemoId} />
+                  <CommitField value={jv.particulars} onCommit={(v) => updateJv(jv.id, { particulars: v })} placeholder="Particulars / description of entry" />
                   <span className={"jv-status" + (balanced ? " ok" : "")}>{debitSum === 0 && creditSum === 0 ? "Empty" : balanced ? "Balanced" : "Out of balance"}</span>
                   <EditBtn onClick={() => setEditJv(jv)} title={jv.creditMemoId ? "From a credit memo — unpost it there to change amounts" : "Edit in form"} disabled={!!jv.creditMemoId} />
                   {jv.creditMemoId ? <DelBtnLocked title="Unpost the credit memo instead" /> : <button className="del-btn" onClick={() => deleteJv(jv.id)}><Trash2 size={14} /></button>}
@@ -5317,14 +5341,15 @@ function GeneralJournalPage({ data, setData, postings, onNavigate, focusId }) {
                     {jv.lines.map((l) => (
                       <tr key={l.id}>
                         <td><Field type="combo" options={acctOptions} value={l.account} onChange={(v) => updateLine(jv.id, l.id, { account: v })} disabled={!!jv.creditMemoId} /></td>
-                        <td><Field type="number" align="right" value={l.debit} onChange={(v) => updateLine(jv.id, l.id, { debit: v, credit: v ? 0 : l.credit })} disabled={!!jv.creditMemoId} /></td>
-                        <td><Field type="number" align="right" value={l.credit} onChange={(v) => updateLine(jv.id, l.id, { credit: v, debit: v ? 0 : l.debit })} disabled={!!jv.creditMemoId} /></td>
+                        <td><CommitField type="number" align="right" value={l.debit} onCommit={(v) => updateLine(jv.id, l.id, { debit: v, credit: v ? 0 : l.credit })} disabled={!!jv.creditMemoId} /></td>
+                        <td><CommitField type="number" align="right" value={l.credit} onCommit={(v) => updateLine(jv.id, l.id, { credit: v, debit: v ? 0 : l.debit })} disabled={!!jv.creditMemoId} /></td>
                         <td className="text-center">{jv.creditMemoId ? null : <DelBtn onClick={() => deleteLine(jv.id, l.id)} />}</td>
                       </tr>
                     ))}
                   </tbody>
                   <tfoot><tr><td className="totals-label">Line totals</td><td className="num">{fmt(debitSum)}</td><td className="num">{fmt(creditSum)}</td><td></td></tr></tfoot>
                 </table>
+                <EditNote edits={jv.edits} coaByCode={coaByCode} />
               </div>
             );
           })}
@@ -12101,6 +12126,9 @@ function Style() {
 
       /* JV cards */
       .jv-card { background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 16px; }
+      .jv-edit-note { font-size: 11.5px; color: var(--ink-soft); padding: 8px 4px 0; line-height: 1.5; }
+      .jv-edit-note button { background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; text-decoration: underline dotted; }
+      .jv-edit-note ol { margin: 6px 0 0; padding-left: 22px; }
       .lock-notice.jv-warn { margin: 6px 0; }
       .jv-head { display: grid; grid-template-columns: 20px 110px 130px 1fr auto auto; gap: 8px; align-items: center; margin-bottom: 8px; }
       .jv-status { font-size: 11px; padding: 4px 9px; border-radius: 20px; background: var(--danger-bg); color: var(--danger-text); font-weight: 600; white-space: nowrap; }

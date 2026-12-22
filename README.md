@@ -14,6 +14,8 @@ Vite + React app backed by Firebase, hosted on Firebase Hosting.
 | The app | `src/BookkeepingApp.jsx` (the migrated original). Exports a few primitives (`makeInitialData`, `emptyCompany`, `PARTY_TYPES`, `EntryModalShell`, `LabeledField`, `Field`, `HakiLogo`) reused by the Phase 1 shell. |
 | Phase 1 shell | `src/Login.jsx`, `src/ClientSwitcher.jsx` (sidebar dropdown, above the nav), `src/AddClientModal.jsx`. |
 | Theme | `src/theme.js` — Light / Dark design tokens on `<html data-theme>`. The per-user choice is saved at `/users/{uid}.preferences.theme`. |
+| Income Statement | `src/pnl/` — `statement.js` is the only net income formula for the page, its exports, the drill-down and the income tax returns; `inventory.js` holds typed and posted inventory. |
+| Journal edit history | `src/journalEdits.jsx` — adds a record of the previous values to `jv.edits` whenever a General Journal entry changes. |
 | Report exports | `src/reportExport.js` — shared ExcelJS / jsPDF helpers (numbers as numbers, SUM-formula totals, repeating PDF headers). |
 
 ## Local development
