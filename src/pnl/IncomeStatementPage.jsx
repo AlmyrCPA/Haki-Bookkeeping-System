@@ -1,6 +1,6 @@
 // Income Statement page: view and date controls, the statement table, and the inventory inputs.
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { BarChart3, FileDown, RefreshCw, ChevronDown, ChevronRight, ChevronsUpDown, ChevronsDownUp, Info } from "lucide-react";
+import { BarChart3, RefreshCw, ChevronDown, ChevronRight, ChevronsUpDown, ChevronsDownUp, Info } from "lucide-react";
 import { Field, CommitOnBlurDate, fmtParen, getAvailableYears, MONTHS, companyHeaderLines } from "../BookkeepingApp";
 import { computeStatement, closingEntriesIn } from "./statement";
 import { typedInventory, setTypedInventory } from "./inventory";
@@ -8,6 +8,8 @@ import { VIEWS, buildView, fiscalYearOf, fiscalRange, mdy, dmy, isoDate } from "
 import { buildRows, cellValue, fmtPct } from "./rows";
 import { canDrill, entriesFor } from "./drill";
 import { DrillPanel } from "./DrillPanel";
+import { ExportMenu } from "./ExportMenu";
+import { exportStatementExcel, exportStatementPdf } from "./exports";
 
 export function defaultPnlUi(company) {
   const year = fiscalYearOf(new Date(), company);
@@ -41,6 +43,9 @@ export function IncomeStatementPage({ data, setData, postings, ui: savedUi, setU
   const rows = useMemo(() => (stmts ? buildRows(stmts, { hideZero: ui.hideZero, expanded: ui.expanded }) : []), [stmts, ui.hideZero, ui.expanded]);
   const closing = useMemo(() => (view.error ? [] : closingEntriesIn(postings, view.periods)), [view, postings]);
   const [, forceRefresh] = useState(0);
+  const exportAs = (kind, detailed) => (kind === "pdf" ? exportStatementPdf : exportStatementExcel)({
+    data, postings, view, stmts, rows: buildRows(stmts, { hideZero: ui.hideZero, expanded: { sales: detailed, cogs: detailed } }),
+  });
 
   // The amount whose entries are open: { rowKey, period } (period null = both sides of a change).
   const drillRow = ui.drill && stmts ? buildRows(stmts, { hideZero: false, expanded: { sales: true, cogs: true } }).find((r) => r.key === ui.drill.rowKey) : null;
@@ -110,7 +115,7 @@ export function IncomeStatementPage({ data, setData, postings, ui: savedUi, setU
             <button className="pnl-icon-btn" title="Expand all" aria-label="Expand all" onClick={() => setBoth(true)}><ChevronsUpDown size={15} /></button>
             <button className="pnl-icon-btn" title="Collapse all" aria-label="Collapse all" onClick={() => setBoth(false)}><ChevronsDownUp size={15} /></button>
             <button className="pnl-icon-btn" title="Chart view"><BarChart3 size={15} /></button>
-            <button className="pnl-icon-btn" title="Download"><FileDown size={15} /></button>
+            <ExportMenu disabled={!stmts} detailedOnScreen={ui.expanded.sales || ui.expanded.cogs} onExport={exportAs} />
             <button className="pnl-refresh-btn" onClick={() => forceRefresh((n) => n + 1)}><RefreshCw size={13} /> Refresh</button>
           </div>
         </div>
@@ -233,6 +238,10 @@ function PnlStyle() {
     .pnl-grid tr.pnl-headrow:hover td { background: var(--pnl-bg-3); }
     .pnl-toggle { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
     .pnl-toggle:focus-visible, .pnl-amt:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
+    .pnl-export { position: relative; }
+    .pnl-export-menu { position: absolute; right: 0; top: 36px; z-index: 20; width: 290px; padding: 12px; background: var(--bg-surface-raised); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-pop); font-size: 12px; line-height: 1.4; }
+    .pnl-export-menu label { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; cursor: pointer; }
+    .pnl-export-actions { display: flex; gap: 8px; margin-top: 8px; }
     .pnl-amt { background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
     .pnl-amt:hover { text-decoration: underline; }
     .pnl-tag { display: inline-block; margin-left: 8px; font-size: 10.5px; font-weight: 500; padding: 2px 7px; border-radius: 999px; background: var(--warning-bg); color: var(--warning-text); border: 1px solid var(--warning-border); white-space: nowrap; }
