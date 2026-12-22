@@ -8204,8 +8204,8 @@ function BalanceSheetPage({ data, postings, coaMap }) {
       const s = sums[code] || { d: 0, c: 0 };
       const acct = coaMap[code];
       if (!acct) return;
-      if (acct.type === "Revenue") netIncome += (s.c - s.d) * (code === "4001" ? -1 : 1);
-      else netIncome -= (s.d - s.c);
+      // Credit less debit for every account: contra accounts such as Sales Discount carry a debit balance, so they deduct.
+      netIncome += s.c - s.d;
     });
     netIncome = round2(netIncome);
 
