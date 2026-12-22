@@ -1,14 +1,15 @@
 // The 1601-C's GL Tie-out view: account setup, the monthly checks, what makes up a variance, and the fixes.
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Plus } from "lucide-react";
+import { Check, FileSpreadsheet, Plus } from "lucide-react";
 import { MONTHS, num, uid, fmtPlain, fmtParen, Field, NumberField, LabeledField, EntryModalShell, JournalVoucherModal } from "../BookkeepingApp";
-import { Notice } from "./shared";
+import { Notice, companyInfo } from "./shared";
+import { downloadWorkbook, safeFilename } from "../reportExport";
+import { buildTieWorkbook } from "./compTieExcel";
 import { SalaryEditModal } from "./MonthlySalaries";
 import {
-  CHECKS, NOT_PAYMENT, accountErrors, addPriorAdjustment, balanceAt, checkYear, compAccounts, draftEntry, explain, keyOfIdx, monthName, openMonthsAfter, saveCompAccounts, setPayLinks,
+  CHECKS, NOT_PAYMENT, accountErrors, addPriorAdjustment, balanceAt, checkYear, compAccounts, draftEntry, explain, keyOfIdx, monthName, openMonthsAfter, saveCompAccounts, setPayLinks, STATUS_TEXT as STATUS,
 } from "./compTie";
 
-const STATUS = { tied: "Tied", variance: "Variance", none: "No activity", unknown: "Not recorded", setup: "Set up accounts" };
 export function TieChip({ status, variance, onClick }) {
   const text = status === "variance" ? `Variance: PHP ${fmtParen(variance)}` : status === "tied" ? "Tied to the GL" : status === "setup" ? "Set up GL accounts" : "No GL activity";
   return <button type="button" className={"tx-chip tie-chip" + (status === "tied" ? " filed" : "")} onClick={onClick} title="Open the GL tie-out">{text}</button>;
@@ -52,7 +53,7 @@ function AccountSetup({ data, setData, onClose }) {
 
 /* ------------------------------ prior-month adjustment ------------------------------ */
 
-function PriorMonthModal({ data, setData, base, c, onClose, onSaved }) {
+export function PriorMonthModal({ data, setData, base, c, onClose, onSaved }) {
   const targets = openMonthsAfter(data, c.idx);
   const pays = base.debits.filter((d) => d.month === c.key);
   const last = pays[pays.length - 1];
@@ -131,6 +132,16 @@ export function CompTieOut({ data, setData, base, year, ui, setUi, onOpenEntry, 
   const [setup, setSetup] = useState(false);
   const [modal, setModal] = useState(null); // { kind: "gj" | "prior" | "salary", ... }
   const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const exportExcel = async () => {
+    setBusy(true);
+    try {
+      const info = companyInfo(data);
+      await downloadWorkbook(await buildTieWorkbook(base, year, { company: info.name, tin: info.tinText, total1604c }), safeFilename(`1601C_GL_TieOut_${year}_${info.name || "Company"}.xlsx`));
+      say(`Downloaded the ${year} tie-out.`);
+    } catch (e) { say(`The Excel file couldn't be created: ${e.message}`); }
+    setBusy(false);
+  };
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
   const say = (t) => { setMsg(t); clearTimeout(timer.current); timer.current = setTimeout(() => setMsg(null), 7000); };
@@ -153,7 +164,8 @@ export function CompTieOut({ data, setData, base, year, ui, setUi, onOpenEntry, 
       {missing.length > 0 && <div className="tx-notice info"><div>Choose this client's accounts to run: {missing.join(", ")}. <button className="tx-link" onClick={() => setSetup(true)}>Set up accounts</button></div></div>}
       <div className="tx-tabs">
         {CHECKS.map((k) => <button key={k.id} className={"tx-tab" + (k.id === check.id ? " active" : "")} onClick={() => setUi({ check: k.id, month: null })}>{k.label}{years[k.id].status === "variance" ? ` (${years[k.id].off})` : years[k.id].status === "tied" ? " ✓" : ""}</button>)}
-        <button className="io-btn" style={{ marginLeft: "auto" }} onClick={() => setSetup(true)}>Accounts</button>
+        <button className="io-btn" style={{ marginLeft: "auto" }} disabled={busy} onClick={exportExcel}><FileSpreadsheet size={13} /> {busy ? "Preparing…" : `Excel (${year})`}</button>
+        <button className="io-btn" onClick={() => setSetup(true)}>Accounts</button>
       </div>
       {(isA || isD) && unlinked > 0 && <Notice>{unlinked} payment{unlinked === 1 ? " has" : "s have"} no return month yet. {isD ? "Choose it in the list below." : <button className="tx-link" onClick={() => setUi({ check: "D", month: null })}>Link payments</button>}</Notice>}
       <div className="tx-card">

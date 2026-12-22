@@ -50,7 +50,7 @@ export function ebirDraft(args, today = new Date()) {
   if (off.length) return { errors: [{ text: `Items ${off.join(", ")} don't match the page. The file wasn't created.`, place: null }], warnings: [], draft: null };
   const warnings = [...draft.warnings];
   if (tie && tie.status === "variance") warnings.push("Tax withheld doesn't match the GL for this month. See GL Tie-out.");
-  if (changedAfter) warnings.push("This month is marked as filed and its records changed since. The file uses the current figures.");
+  if (changedAfter) warnings.push("This month's records changed after filing. The file has the figures as filed. To report the change, start an amended return.");
   if (r.category === "government") warnings.push("The file carries ATC WW010. Check item 5 in eBIRForms for a government agency.");
   if (!r.email) warnings.push("There is no email address in Company Details. eBIRForms needs one in the client's profile.");
   if (calc.v.i36 < 0) warnings.push("Item 36 is an over-remittance.");

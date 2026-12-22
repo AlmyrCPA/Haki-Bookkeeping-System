@@ -2,6 +2,7 @@
 // Variance = GL - Return. The GL never changes a return figure.
 import { num, round2, MONTHS, parseAppDate, monthEnd } from "../BookkeepingApp";
 import { compute1601c, schedAdjustment } from "./Form1601C";
+import { figuresOf, isAsFiled } from "./filed1601c";
 import { employeeDisplayName } from "./EmployeesRecord";
 
 const monthKey = (year, m) => `${year}-${String(m + 1).padStart(2, "0")}`;
@@ -39,6 +40,7 @@ export function accountErrors(a, ewtAccounts) {
 /* ------------------------------ reading the books ------------------------------ */
 
 export const entryKey = (p) => `${p.journalKey}:${p.rowId}:${p.lineId || ""}:${p.code}`;
+export const STATUS_TEXT = { tied: "Tied", variance: "Variance", none: "No activity", unknown: "Not recorded", setup: "Set up accounts" };
 export const NOT_PAYMENT = "adj";
 
 // Everything the checks need from the ledger, read once.
@@ -89,8 +91,7 @@ const LINE_AMOUNT = { A: (l) => num(l.taxWithheld), B: (l) => num(l.totalComp), 
 function returnOf(data, key) {
   const f = (data.form1601c || {})[key];
   if (!f) return null;
-  const now = compute1601c(f).v, asFiled = !!(f.filed && f.filedSnapshot);
-  return { f, now, v: asFiled ? f.filedSnapshot.v : now, asFiled };
+  return { f, now: compute1601c(f).v, v: figuresOf(f), asFiled: isAsFiled(f) };
 }
 // Payments include the original return's, so an amended return's item 28 is added back.
 const dueOf = (r) => round2(num(r.v.i31) + num(r.v.i28));

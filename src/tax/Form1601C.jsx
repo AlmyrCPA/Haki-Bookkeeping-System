@@ -17,7 +17,9 @@ import { employeeDisplayName, formatEmployeeTin, isMweRecord, employedDuring } f
 import { payOf, lineIsMwe, changeLines, snapshotOf, yearIssues } from "./salary";
 import { SalaryEditModal, SalaryExcelBar } from "./MonthlySalaries";
 import { CHECKS, checkMonth, tieBase } from "./compTie";
-import { CompTieOut, TieChip } from "./CompTieOut";
+import { CompTieOut, PriorMonthModal, TieChip } from "./CompTieOut";
+import { adjustmentsFor, cancelAmended, changesAfterFiling, figuresOf, isAsFiled, startAmended } from "./filed1601c";
+import { EarlierFilings, FiledChanges } from "./FiledChanges";
 import { total1604c } from "./AnnualInfo";
 import { ebirDraft } from "./ebirMap";
 import { EbirModal } from "./EbirModal";
@@ -160,7 +162,7 @@ function sections1601c(c, form, info) {
 // Figures that come straight from the employees' monthly records, and the line field behind each.
 const ITEM_FIELD = { ...Object.fromEntries(LINE_FIELDS_1601C.map(([k, , n]) => ["i" + n, k])) };
 
-function ItemEmployeesModal({ item, lines, recById, total, onEdit, onClose }) {
+function ItemEmployeesModal({ item, lines, recById, total, filed, onEdit, onClose }) {
   const overlay = useOverlayClose(onClose);
   const k = ITEM_FIELD[item.k];
   const rows = lines.filter((l) => num(l[k])).map((l) => ({ l, rec: recById.get(l.employeeId) })).sort((a, b) => employeeDisplayName(a.rec).localeCompare(employeeDisplayName(b.rec)));
@@ -169,6 +171,7 @@ function ItemEmployeesModal({ item, lines, recById, total, onEdit, onClose }) {
       <div className="modal-box" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`Item ${item.no}`}>
         <div className="modal-head"><h2>Item {item.no}: {item.label.replace(/ \((Sum|for employees).*$/, "")}</h2><button className="modal-close" aria-label="Close" onClick={onClose}><X size={16} /></button></div>
         <div className="modal-body sal-review">
+          {filed != null && num(filed) !== num(total) && <Notice>These are the current records. The return was filed with {fmtParen(num(filed))}.</Notice>}
           <div className="table-scroll"><table className="ledger-table">
             <thead><tr><th>Employee</th><th>TIN</th><th className="num-head">Amount</th><th></th></tr></thead>
             <tbody>
@@ -282,14 +285,17 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
   const records = data.employeeRecords || [];
   const recById = useMemo(() => new Map(records.map((e) => [e.id, e])), [records]);
   const lines = form.lines || [];
-  const totalTax = round2(lines.reduce((s, l) => s + num(l.taxWithheld), 0));
+  const asFiled = isAsFiled(form);
+  const live = useMemo(() => compute1601c(form), [form]);
+  // A filed month shows, prints and exports its filed figures.
+  const calc = useMemo(() => (asFiled ? { ...live, v: figuresOf(form) } : live), [live, form, asFiled]);
+  const totalTax = num(calc.v.i25);
   const info = {
     monthLabel: `${String(monthIdx + 1).padStart(2, "0")}/${year}`,
     atc: info0.category === "Government" ? "WW020" : "WW010",
     defaultAnyTax: totalTax > 0 ? "Yes" : "No",
     other20: [...new Set(lines.filter((l) => num(l.otherNonTax)).map((l) => String(l.otherNonTaxSpecify || "").trim()).filter(Boolean))].join(", "),
   };
-  const calc = useMemo(() => compute1601c(form), [form]);
   const secs = sections1601c(calc, form, info);
   const anyTax = calc.t("anyTaxWithheld", info.defaultAnyTax);
   const sel = useRowSelection();
@@ -297,16 +303,16 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
   const [editId, setEditId] = useState(null);
   const [openItem, setOpenItem] = useState(null);
   const [ebir, setEbir] = useState(false);
+  const [prior, setPrior] = useState(false);
   const goTo = (id) => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
   // On screen: items 2 and 3 are set in the toolbar, and sourced figures open the records behind them.
   const headerView = { ...secs.header, lines: secs.header.lines.map((l) => (l.k === "amended" ? { ...l, t: "ro", text: calc.t("amended", "No") } : l.k === "anyTaxWithheld" ? { ...l, t: "ro", text: anyTax } : l)) };
   const part2View = { ...secs.part2,
     headRight: <button className="tx-link" onClick={() => goTo("c16-employees")}>Employees and amounts ({lines.length})</button>,
-    lines: secs.part2.lines.map((l) => (ITEM_FIELD[l.k] && l.t === "calc" ? { ...l, onOpen: () => setOpenItem(l), openTitle: "Show the employees behind this amount" }
+    lines: secs.part2.lines.map((l) => (asFiled && l.t === "man" ? { ...l, dis: true } : ITEM_FIELD[l.k] && l.t === "calc" ? { ...l, onOpen: () => setOpenItem(l), openTitle: "Show the employees behind this amount" }
       : l.k === "i26" ? { ...l, onOpen: () => goTo("c16-sched"), openTitle: "Go to Schedule 1" } : l)) };
   const issues = useMemo(() => yearIssues(data, year, monthIdx), [data.form1601c, data.compLimits, year, monthIdx]);
-  const snap = form.filed && form.filedSnapshot ? form.filedSnapshot.v : null;
-  const changedAfter = snap ? [["i14", "14"], ["i19", "19"], ["i25", "25"], ["i36", "36"]].filter(([k]) => Math.abs(num(snap[k]) - num(calc.v[k])) >= 0.005) : [];
+  const changedAfter = useMemo(() => changesAfterFiling(form), [form]);
 
   const monthStart = new Date(year, monthIdx, 1), monthEndD = new Date(year, monthIdx + 1, 0);
   const inMonth = new Set(lines.map((l) => l.employeeId));
@@ -339,7 +345,7 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
       { type: "table", title: "Part IV – Schedule 1: Adjustment of Taxes Withheld from Previous Month/s", head: SCHED_HEAD,
         body: [...(calc.m("i26") ? [["Typed, no schedule", "", "", "", "", "", calc.m("i26")]] : []), ...(form.sched || []).map((r) => [r.month || "", r.datePaid || "", r.bank || "", r.number || "", num(r.taxPaid), num(r.shouldBeDue), schedAdjustment(r)])],
         foot: ["Total (to Item 26)", "", "", "", "", "", calc.v.i26], numCols: [4, 5, 6] },
-      { type: "table", title: "Annex: Employees' compensation for the month", sheet: "Employees", small: true,
+      { type: "table", title: `Annex: Employees' compensation for the month${changedAfter.length ? " (current records, changed after filing)" : ""}`, sheet: "Employees", small: true,
         head: ["Employee", "TIN", ...LINE_FIELDS_1601C.slice(0, 7).map(([, h, n]) => `${h} (${n})`), "Total Non-Taxable (21)", "Taxable (22)", "Not Subj. to WHT (23)", "Net Taxable (24)", "Tax Withheld (25)"],
         body: lines.map((l) => { const rec = recById.get(l.employeeId); const c = computeLine1601c(l); return [employeeDisplayName(rec), formatEmployeeTin(rec && rec.tin), ...LINE_FIELDS_1601C.slice(0, 7).map(([k]) => num(l[k])), c.totalNonTax, c.taxable, num(l.notSubjectToWht), c.netTaxable, num(l.taxWithheld)]; }),
         foot: ["TOTAL", "", ...LINE_FIELDS_1601C.slice(0, 7).map(([k]) => tot(k)), round2(totC.nt), round2(totC.tx), tot("notSubjectToWht"), round2(totC.net), tot("taxWithheld")],
@@ -363,8 +369,8 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
         confirmFiled={<>Item 14 ({fmtParen(calc.v.i14)}), item 25 ({fmtParen(calc.v.i25)}) and item 36 ({fmtParen(calc.v.i36)}) match the submitted return. If you changed anything in eBIRForms, enter it here first.</>}>
         <select className="io-select" aria-label="Month" value={monthIdx} onChange={(e) => setMonthIdx(Number(e.target.value))}>{MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}</select>
         <YearSelect years={getAvailableYears(data)} value={year} onChange={setYear} />
-        <label className="c16-ctl">Amended Return <select className="io-select" value={calc.t("amended", "No")} onChange={(e) => rt.setM("amended", e.target.value)}><option>No</option><option>Yes</option></select></label>
-        <label className="c16-ctl">Any Taxes Withheld <select className="io-select" value={anyTax} onChange={(e) => rt.setM("anyTaxWithheld", e.target.value)}><option>No</option><option>Yes</option></select></label>
+        <label className="c16-ctl">Amended Return <select className="io-select" disabled={asFiled} value={calc.t("amended", "No")} onChange={(e) => rt.setM("amended", e.target.value)}><option>No</option><option>Yes</option></select></label>
+        <label className="c16-ctl">Any Taxes Withheld <select className="io-select" disabled={asFiled} value={anyTax} onChange={(e) => rt.setM("anyTaxWithheld", e.target.value)}><option>No</option><option>Yes</option></select></label>
       </ReturnStatusBar>}
       </div>
       <div className="pnl-card c16-body">
@@ -374,8 +380,9 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
         <div className="pnl-company">{info0.name || "Company name not set"}</div>
         <div className="pnl-currency">Total amount still due/(over-remittance), item 36: <strong>{fmtParen(calc.v.i36)}</strong></div>
       </div>
-      {changedAfter.length > 0 && <Notice>Records changed after filing. {changedAfter.map(([k, n]) => `Item ${n}: filed ${fmtParen(snap[k])}, now ${fmtParen(calc.v[k])}`).join(". ")}.</Notice>}
-      {calc.t("amended") === "Yes" && <Notice>Amended return: enter the tax remitted in the return previously filed in item 28.</Notice>}
+      <FiledChanges changes={changedAfter} adjustments={adjustmentsFor(data, key)} onAmend={() => rt.update(startAmended)} onAdjust={() => setPrior(true)} />
+      <EarlierFilings form={form} onCancel={() => rt.update(cancelAmended)} />
+      {calc.t("amended") === "Yes" && !asFiled && !(form.priorFilings || []).length && <Notice>Amended return: enter the tax remitted in the return previously filed in item 28.</Notice>}
       {anyTax === "No" && calc.v.i25 > 0 && <Notice>Any Taxes Withheld is No, but item 25 has tax withheld. Change it to Yes.</Notice>}
       {anyTax === "Yes" && lines.length > 0 && !(calc.v.i25 > 0) && <Notice>Any Taxes Withheld is Yes, but item 25 is zero. eBIRForms rejects that. Change it to No.</Notice>}
       <div id="c16-header"><FormSection section={headerView} calc={calc} rt={rt} /></div>
@@ -384,7 +391,7 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
       <div id="c16-part2"><FormSection section={part2View} calc={calc} rt={rt} /></div>
       <Declaration data={data} rt={rt} text={DECLARATION_1601C} signatoryLabel={info0.indiv ? "Signature over Printed Name of Taxpayer/Authorized Representative/Tax Agent" : "Signature over Printed Name of President/Vice President/Authorized Officer or Representative/Tax Agent"} />
       <PaymentDetails rt={rt} title="Part III – Details of Payment (items 37 to 40)" firstItem={37} amountDue={calc.v.i36} />
-      <AdjustmentSchedule rt={rt} calc={calc} year={year} monthIdx={monthIdx} />
+      <fieldset className="c16-lock" disabled={asFiled}><AdjustmentSchedule rt={rt} calc={calc} year={year} monthIdx={monthIdx} /></fieldset>
 
       <div className="tx-card" id="c16-employees">
         <div className="tx-card-head">
@@ -452,8 +459,9 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
       {ebir && <EbirModal result={ebirDraft({ data, form, calc, year, monthIdx, anyTax, other20: info.other20, tie, changedAfter: changedAfter.length > 0 })} period={`${MONTHS[monthIdx]} ${year}`}
         amended={calc.t("amended") === "Yes"} amendNo={calc.t("amendNo", 1)} onAmendNo={(v) => rt.setM("amendNo", v)} onClose={() => setEbir(false)}
         onGo={(place) => { setEbir(false); if (place === "company") onNavigate("company"); else { setUi({ view: "return" }); setTimeout(() => goTo(place), 60); } }} />}
-      {openItem && !editId && <ItemEmployeesModal item={openItem} lines={lines} recById={recById} total={calc.v[openItem.k]} onEdit={setEditId} onClose={() => setOpenItem(null)} />}
+      {openItem && !editId && <ItemEmployeesModal item={openItem} lines={lines} recById={recById} total={live.v[openItem.k]} filed={asFiled ? calc.v[openItem.k] : null} onEdit={setEditId} onClose={() => setOpenItem(null)} />}
       {editId && <SalaryEditModal key={editId + key} data={data} setData={setData} employeeId={editId} monthKey={key} onClose={() => setEditId(null)} />}
+      {prior && <PriorMonthModal data={data} setData={setData} base={base} c={tie} onClose={() => setPrior(false)} onSaved={() => {}} />}
       {picker && <EmployeePickerModal candidates={candidates} onCancel={() => setPicker(false)} onPick={addEmployees} />}
     </div>
   );
@@ -462,6 +470,9 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
 // The form sits in the statement card, so its surfaces and lines take that card's colors.
 const C16_STYLE = `
   .c16-shell { max-width: none; }
+  .c16-lock { border: none; padding: 0; margin: 0; min-width: 0; }
+  .c16-changes { max-width: 560px; margin: 8px 0; } .c16-changes td { padding: 5px 8px !important; }
+  .c16-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
   .c16-body { --white: var(--pnl-bg-2); --bg-surface: var(--pnl-bg-2); --paper-deep: var(--pnl-bg-3); --table-header-bg: var(--pnl-bg-3); --table-total-bg: var(--pnl-bg-3); --table-row-alt: var(--pnl-bg-2); --table-row-hover: var(--pnl-bg-3);
     --line: var(--pnl-border); --line-soft: var(--pnl-border); --border: var(--pnl-border); --ink: var(--pnl-text); --text-primary: var(--pnl-text); --ink-soft: var(--pnl-text-dim); --text-secondary: var(--pnl-text-dim); --green-deep: var(--pnl-text-strong);
     color: var(--pnl-text); padding-top: 16px; }

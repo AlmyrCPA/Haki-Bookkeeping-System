@@ -19,6 +19,7 @@ import {
   paymentTotal, mdy, WORKSHEET_NOTE,
 } from "./shared";
 import { compute1601c } from "./Form1601C";
+import { figuresOf, paidOnEarlierFilings, penaltiesOnEarlierFilings } from "./filed1601c";
 import { compLimits } from "./salary";
 import { compute1601eq, ewtByAtcForQuarter } from "./EwtReturns";
 import { employeeDisplayName, formatEmployeeTin, isMweRecord, employedDuring } from "./EmployeesRecord";
@@ -91,14 +92,16 @@ export function buildCompAlphalist(data, year) {
   return { sched1: rows.filter((r) => !r.mwe), sched2: rows.filter((r) => r.mwe), all: rows };
 }
 
-function compRemittances(data, year) {
+export function compRemittances(data, year) {
   return MONTHS.map((mName, m) => {
     const f = (data.form1601c || {})[monthKey(year, m)];
     if (!f) return { month: mName, missing: true };
-    const c = compute1601c(f);
-    const p = firstPayment(f);
+    // As filed, so a later correction counts once, through the month that adjusts it.
+    const v = figuresOf(f), prior = f.priorFilings || [];
+    const own = firstPayment(f), p = own.date || !prior.length ? own : firstPayment(prior[prior.length - 1]);
     const paid = paymentTotal(f);
-    return { month: mName, filed: !!f.filed, date: p.date, bank: p.bank, ref: p.ref, taxes: c.v.i25, adj: c.v.i26, penalties: c.v.i35, total: paid || round2(c.v.i27 - c.v.i28 + c.v.i35) };
+    return { month: mName, filed: !!f.filed, date: p.date, bank: p.bank, ref: p.ref, taxes: num(v.i25), adj: num(v.i26), penalties: round2(num(v.i35) + penaltiesOnEarlierFilings(f)),
+      total: round2((paid || num(v.i27) - num(v.i28) + num(v.i35)) + paidOnEarlierFilings(f)) };
   });
 }
 
