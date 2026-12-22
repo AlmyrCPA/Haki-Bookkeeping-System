@@ -1,12 +1,12 @@
 // BIR Form 1601-C (January 2018 ENCS) — Monthly Remittance Return of Income Taxes Withheld on
 // Compensation. Employees come from the Employees Record; their monthly figures roll up into Part II.
-// Item numbers follow published descriptions of the form: keep them in ITEMS_1601C so a different
-// numbering on the user's copy is a one-line change.
+// Items 1 to 40 are worded as on page 1 of the filed form. Page 2 (Part IV, Schedule 1) hasn't been checked
+// against the official file yet.
 import React, { useMemo, useState } from "react";
-import { FileText, Plus, Trash2, Copy, Users, Pencil } from "lucide-react";
+import { FileText, Plus, Trash2, Copy, Users, Pencil, X } from "lucide-react";
 import {
   Field, NumberField, SectionHeader, getAvailableYears, MONTHS, uid, num, round2, fmtPlain, fmtParen,
-  useRowSelection, SelectAllCheckbox, RowCheckbox, SelectionBar, EntryModalShell, LabeledField,
+  useRowSelection, SelectAllCheckbox, RowCheckbox, SelectionBar, EntryModalShell, LabeledField, useOverlayClose, parseAppDate,
 } from "../BookkeepingApp";
 import {
   TaxStyle, makeCalc, useReturn, FormSection, ReturnStatusBar, BackgroundBlock, CompanyPrereqWarning, PaymentDetails,
@@ -48,6 +48,22 @@ export function lineWarnings1601c(l, rec) {
   return w;
 }
 
+/* ------------------------------ Part IV, Schedule 1 ------------------------------ */
+
+export const schedAdjustment = (r) => round2(num(r.shouldBeDue) - num(r.taxPaid));
+export function schedIssues(r, all, year, monthIdx) {
+  const w = [];
+  const m = String(r.month || "").match(/^(0[1-9]|1[0-2])\/(20\d{2})$/);
+  if (!m) w.push("Enter the month as MM/YYYY");
+  else {
+    if (Number(m[2]) * 12 + Number(m[1]) - 1 >= year * 12 + monthIdx) w.push("The month must be before this return's month");
+    if (all.some((x) => x !== r && x.month === r.month)) w.push("This month is listed twice");
+  }
+  if (num(r.taxPaid) < 0 || num(r.shouldBeDue) < 0) w.push("Enter amounts of zero or more. The adjustment can be negative");
+  if (r.datePaid && !parseAppDate(r.datePaid)) w.push("Date paid isn't a valid date");
+  return w;
+}
+
 // The whole return's computation. Also used by the 1604-C (Part II monthly remittances, reconciliation).
 export function compute1601c(form) {
   const c = makeCalc(form);
@@ -66,7 +82,9 @@ export function compute1601c(form) {
   c.set("i23", sum("notSubjectToWht"));
   c.set("i24", c.v.i22 - c.v.i23);
   c.set("i25", sum("taxWithheld"));
-  c.man("i26");
+  // Schedule 1 total. Amounts typed into item 26 before the schedule existed still count until removed.
+  c.set("sched", (form.sched || []).reduce((s, r) => s + schedAdjustment(r), 0));
+  c.set("i26", c.v.sched + c.m("i26"));
   c.set("i27", c.v.i25 + c.v.i26);
   c.set("i28", c.t("amended") === "Yes" ? c.m("i28") : 0);
   c.set("i29", c.m("i29"));
@@ -80,57 +98,135 @@ export function compute1601c(form) {
 
 export const due1601c = (year, monthIdx) => (monthIdx === 11 ? new Date(year + 1, 0, 25) : new Date(year, monthIdx + 1, 10));
 
-const r = (k) => (ref) => ref(k);
+const TREATY_OPTIONS = ["Special Law", "International Tax Treaty", "Special Law and International Tax Treaty"]; // the choices in eBIRForms
 function sections1601c(c, form, info) {
   const amended = c.t("amended") === "Yes";
+  const treaty = c.t("taxReliefSpecify");
   return {
     header: {
       title: "Return Header (items 1 to 5)", lines: [
         { no: "1", label: "For the Month (MM/YYYY)", k: "_month", t: "ro", text: info.monthLabel },
         { no: "2", label: "Amended Return?", k: "amended", t: "yesno", dflt: "No" },
-        { no: "3", label: "Any Taxes Withheld?", k: "anyTaxWithheld", t: "select", opts: ["Yes", "No"], dflt: info.defaultAnyTax, note: "Yes only when item 25 is above zero. Compensation is still reported in item 14 when the answer is No." },
+        { no: "3", label: "Any Taxes Withheld?", k: "anyTaxWithheld", t: "select", opts: ["Yes", "No"], dflt: info.defaultAnyTax },
         { no: "4", label: "Number of Sheet/s Attached", k: "sheetsAttached", t: "int" },
         { no: "5", label: "ATC", k: "_atc", t: "ro", text: info.atc },
       ],
     },
     relief: {
-      title: "Part I (items 13 / 13A)", lines: [
-        { no: "13", label: "Payees availing of tax relief under a special law or tax treaty?", k: "taxRelief", t: "yesno", dflt: "No" },
-        { no: "13A", label: "If yes, specify", k: "taxReliefSpecify", t: "text", hide: c.t("taxRelief") !== "Yes" },
+      title: "Part I – Tax Relief", lines: [
+        { no: "13", label: "Are there payees availing of tax relief under Special Law or International Tax Treaty?", k: "taxRelief", t: "yesno", dflt: "No" },
+        { no: "13A", label: "If yes, specify", k: "taxReliefSpecify", t: "select", opts: [...new Set([...TREATY_OPTIONS, treaty].filter(Boolean))], hide: c.t("taxRelief") !== "Yes" },
       ],
     },
     part2: {
       title: "Part II – Computation of Tax", lines: [
         { no: "14", label: "Total Amount of Compensation", k: "i14", t: "calc" },
         { heading: "Less: Non-Taxable / Exempt Compensation" },
-        { no: "15", label: "Statutory Minimum Wage (for MWEs)", k: "i15", t: "calc" },
+        { no: "15", label: "Statutory Minimum Wage for Minimum Wage Earners (MWEs)", k: "i15", t: "calc" },
         { no: "16", label: "Holiday Pay, Overtime Pay, Night Shift Differential Pay, Hazard Pay (for MWEs only)", k: "i16", t: "calc" },
         { no: "17", label: "13th Month Pay and Other Benefits", k: "i17", t: "calc" },
         { no: "18", label: "De Minimis Benefits", k: "i18", t: "calc" },
         { no: "19", label: "SSS, GSIS, PHIC, HDMF Mandatory Contributions & Union Dues (employee's share only)", k: "i19", t: "calc" },
         { no: "20", label: "Other Non-Taxable Compensation (specify)", k: "i20", t: "calc" },
-        { no: "21", label: "Total Non-Taxable Compensation (sum of items 15 to 20)", k: "i21", t: "calc", strong: true, f: (ref) => `${ref("i15")}+${ref("i16")}+${ref("i17")}+${ref("i18")}+${ref("i19")}+${ref("i20")}` },
-        { no: "22", label: "Total Taxable Compensation (item 14 less item 21)", k: "i22", t: "calc", f: (ref) => `${ref("i14")}-${ref("i21")}` },
-        { no: "23", label: "Less: Taxable compensation not subject to withholding tax (for employees, other than MWEs, receiving ₱250,000 & below for the year)", k: "i23", t: "calc" },
-        { no: "24", label: "Net Taxable Compensation (item 22 less item 23)", k: "i24", t: "calc", strong: true, f: (ref) => `${ref("i22")}-${ref("i23")}` },
+        { no: "", label: "Item 20: specify", k: "i20Specify", t: "text", dflt: info.other20, hide: !c.v.i20 && !c.t("i20Specify") },
+        { no: "21", label: "Total Non-Taxable Compensation (Sum of Items 15 to 20)", k: "i21", t: "calc", strong: true, f: (ref) => `${ref("i15")}+${ref("i16")}+${ref("i17")}+${ref("i18")}+${ref("i19")}+${ref("i20")}` },
+        { no: "22", label: "Total Taxable Compensation (Item 14 Less Item 21)", k: "i22", t: "calc", f: (ref) => `${ref("i14")}-${ref("i21")}` },
+        { no: "23", label: "Less: Taxable compensation not subject to withholding tax (for employees, other than MWEs, receiving P250,000 & below for the year)", k: "i23", t: "calc" },
+        { no: "24", label: "Net Taxable Compensation (Item 22 Less Item 23)", k: "i24", t: "calc", strong: true, f: (ref) => `${ref("i22")}-${ref("i23")}` },
         { no: "25", label: "Total Taxes Withheld", k: "i25", t: "calc", strong: true },
-        { no: "26", label: "Add/(Less): Adjustment of Taxes Withheld from Previous Month/s (from Part IV-A item 4; negative allowed)", k: "i26", t: "man" },
-        { no: "27", label: "Taxes Withheld for Remittance (sum of items 25 and 26)", k: "i27", t: "calc", strong: true, f: (ref) => `${ref("i25")}+${ref("i26")}` },
+        { no: "26", label: "Add/(Less): Adjustment of Taxes Withheld from Previous Month/s (From Part IV-Schedule 1, Item 4)", k: "i26", t: "calc", note: c.m("i26") ? "Includes an amount typed without a schedule. See Part IV." : null },
+        { no: "27", label: "Taxes Withheld for Remittance (Sum of Items 25 and 26)", k: "i27", t: "calc", strong: true, f: (ref) => `${ref("i25")}+${ref("i26")}` },
         { no: "28", label: "Less: Tax Remitted in Return Previously Filed, if this is an amended return", k: "i28", t: "man", dis: !amended },
         { no: "29", label: "Other Remittances Made (specify)", k: "i29", t: "man" },
-        { no: "", label: "Other remittances: specify", k: "i29Specify", t: "text", hide: !c.v.i29 },
-        { no: "30", label: "Total Tax Remittances Made (sum of items 28 and 29)", k: "i30", t: "calc", f: (ref) => `${ref("i28")}+${ref("i29")}` },
-        { no: "31", label: "Tax Still Due / (Over-remittance) (item 27 less item 30)", k: "i31", t: "calc", due: true, f: (ref) => `${ref("i27")}-${ref("i30")}` },
-        { heading: "Add: Penalties (manual — the EOPT Act changed the surcharge and interest rules)" },
+        { no: "", label: "Item 29: specify", k: "i29Specify", t: "text", hide: !c.v.i29 && !c.t("i29Specify") },
+        { no: "30", label: "Total Tax Remittances Made (Sum of Items 28 and 29)", k: "i30", t: "calc", f: (ref) => `${ref("i28")}+${ref("i29")}` },
+        { no: "31", label: "Tax Still Due/(Over-remittance) (Item 27 Less Item 30)", k: "i31", t: "calc", due: true, f: (ref) => `${ref("i27")}-${ref("i30")}` },
+        { heading: "Add: Penalties" },
         { no: "32", label: "Surcharge", k: "i32", t: "man" },
         { no: "33", label: "Interest", k: "i33", t: "man" },
         { no: "34", label: "Compromise", k: "i34", t: "man" },
-        { no: "35", label: "Total Penalties (sum of items 32 to 34)", k: "i35", t: "calc", f: (ref) => `${ref("i32")}+${ref("i33")}+${ref("i34")}` },
-        { no: "36", label: "TOTAL AMOUNT STILL DUE / (OVER-REMITTANCE) (sum of items 31 and 35)", k: "i36", t: "calc", strong: true, due: true, f: (ref) => `${ref("i31")}+${ref("i35")}` },
+        { no: "35", label: "Total Penalties (Sum of Items 32 to 34)", k: "i35", t: "calc", f: (ref) => `${ref("i32")}+${ref("i33")}+${ref("i34")}` },
+        { no: "36", label: "TOTAL AMOUNT STILL DUE/(Over-remittance) (Sum of Items 31 and 35)", k: "i36", t: "calc", strong: true, due: true, f: (ref) => `${ref("i31")}+${ref("i35")}` },
       ],
     },
   };
 }
+
+// Figures that come straight from the employees' monthly records, and the line field behind each.
+const ITEM_FIELD = { ...Object.fromEntries(LINE_FIELDS_1601C.map(([k, , n]) => ["i" + n, k])) };
+
+function ItemEmployeesModal({ item, lines, recById, total, onEdit, onClose }) {
+  const overlay = useOverlayClose(onClose);
+  const k = ITEM_FIELD[item.k];
+  const rows = lines.filter((l) => num(l[k])).map((l) => ({ l, rec: recById.get(l.employeeId) })).sort((a, b) => employeeDisplayName(a.rec).localeCompare(employeeDisplayName(b.rec)));
+  return (
+    <div className="modal-overlay" {...overlay}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`Item ${item.no}`}>
+        <div className="modal-head"><h2>Item {item.no}: {item.label.replace(/ \((Sum|for employees).*$/, "")}</h2><button className="modal-close" aria-label="Close" onClick={onClose}><X size={16} /></button></div>
+        <div className="modal-body sal-review">
+          <div className="table-scroll"><table className="ledger-table">
+            <thead><tr><th>Employee</th><th>TIN</th><th className="num-head">Amount</th><th></th></tr></thead>
+            <tbody>
+              {rows.length === 0 && <tr><td colSpan={4} className="empty-row">No employee has an amount here this month.</td></tr>}
+              {rows.map(({ l, rec }) => <tr key={l.id}><td>{rec ? employeeDisplayName(rec) : "Employee record deleted"}</td><td>{rec ? formatEmployeeTin(rec.tin) : ""}</td><td className="num">{fmtParen(num(l[k]))}</td>
+                <td>{rec && <button className="tx-link" onClick={() => onEdit(l.employeeId)}>Edit salary</button>}</td></tr>)}
+            </tbody>
+            <tfoot><tr><td colSpan={2} className="totals-label">Total ({rows.length} of {lines.length} employees)</td><td className="num">{fmtParen(total)}</td><td></td></tr></tfoot>
+          </table></div>
+        </div>
+        <div className="modal-foot"><button className="btn-outline" onClick={onClose}>Close</button></div>
+      </div>
+    </div>
+  );
+}
+
+const typeMonth = (raw) => { const d = String(raw).replace(/\D/g, "").slice(0, 6); return d.length > 2 ? `${d.slice(0, 2)}/${d.slice(2)}` : d; };
+const SCHED_HEAD = ["Previous Month (MM/YYYY)", "Date Paid (MM/DD/YYYY)", "Drawee Bank/Agency", "Number", "Tax Paid (excluding penalties)", "Should Be Tax Due", "Adjustment"];
+
+function AdjustmentSchedule({ rt, calc, year, monthIdx }) {
+  const rows = rt.form.sched || [];
+  const typed = calc.m("i26");
+  const write = (fn) => rt.update((cur) => ({ ...cur, sched: fn(cur.sched || []) }));
+  const set = (id, k, v) => write((s) => s.map((r) => (r.id === id ? { ...r, [k]: v } : r)));
+  return (
+    <div className="tx-card" id="c16-sched">
+      <div className="tx-card-head"><span>Part IV – Schedule 1: Adjustment of Taxes Withheld from Previous Month/s</span>
+        <button className="io-btn" onClick={() => write((s) => [...s, { id: uid() }])}><Plus size={13} /> Add month</button></div>
+      <div className="table-scroll">
+        <table className="tx-form c16-sched">
+          <thead><tr><th></th>{SCHED_HEAD.map((h, i) => <th key={h} className={i > 3 ? "num-head" : ""}>{h}</th>)}<th></th></tr></thead>
+          <tbody>
+            {!rows.length && !typed && <tr><td colSpan={9} className="tx-note">No adjustments from previous months.</td></tr>}
+            {typed !== 0 && <tr><td></td><td colSpan={6}>Amount typed in item 26, no schedule. {rows.length > 0 && <span className="tx-amber">Remove it if the rows below already cover it.</span>}</td><td className="num">{fmtParen(typed)}</td>
+              <td><button className="tx-icon-btn" title="Remove the typed amount" aria-label="Remove the typed amount" onClick={() => rt.setM("i26", "")}><Trash2 size={13} /></button></td></tr>}
+            {rows.map((r, i) => {
+              const issues = schedIssues(r, rows, year, monthIdx);
+              return (
+                <React.Fragment key={r.id}>
+                  <tr>
+                    <td className="tx-no">{i + 1}</td>
+                    <td><Field value={r.month} onChange={(v) => set(r.id, "month", typeMonth(v))} placeholder="MM/YYYY" /></td>
+                    <td><Field type="date" value={r.datePaid} onChange={(v) => set(r.id, "datePaid", v)} /></td>
+                    <td><Field value={r.bank} onChange={(v) => set(r.id, "bank", v)} /></td>
+                    <td><Field value={r.number} onChange={(v) => set(r.id, "number", v)} /></td>
+                    <td className="num"><NumberField value={r.taxPaid} onChange={(v) => set(r.id, "taxPaid", v)} align="right" /></td>
+                    <td className="num"><NumberField value={r.shouldBeDue} onChange={(v) => set(r.id, "shouldBeDue", v)} align="right" /></td>
+                    <td className="num">{fmtParen(schedAdjustment(r))}</td>
+                    <td><button className="tx-icon-btn" title="Remove this month" aria-label={`Remove schedule row ${i + 1}`} onClick={() => write((s) => s.filter((x) => x.id !== r.id))}><Trash2 size={13} /></button></td>
+                  </tr>
+                  {issues.length > 0 && <tr><td></td><td colSpan={8} className="tx-amber">{issues.join(". ")}.</td></tr>}
+                </React.Fragment>
+              );
+            })}
+          </tbody>
+          <tfoot><tr className="tx-strong"><td className="tx-no">4</td><td colSpan={6}>Total Adjustment (to Item 26)</td><td className="num">{fmtParen(calc.v.i26)}</td><td></td></tr></tfoot>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+const DECLARATION_1601C = "I/We declare under the penalties of perjury that this remittance return, and all its attachments, have been made in good faith, verified by me/us, and to the best of my/our knowledge and belief, is true and correct, pursuant to the provisions of the National Internal Revenue Code, as amended, and the regulations issued under authority thereof. Further, I give my consent to the processing of my information as contemplated under the Data Privacy Act of 2012 (R.A. No. 10173) for legitimate and lawful purposes. (If Authorized Representative, attach authorization letter)";
 
 function EmployeePickerModal({ candidates, onCancel, onPick }) {
   const [picked, setPicked] = useState(new Set());
@@ -181,6 +277,7 @@ export function Form1601CPage({ data, setData, onNavigate }) {
     monthLabel: `${String(monthIdx + 1).padStart(2, "0")}/${year}`,
     atc: info0.category === "Government" ? "WW020" : "WW010",
     defaultAnyTax: totalTax > 0 ? "Yes" : "No",
+    other20: [...new Set(lines.filter((l) => num(l.otherNonTax)).map((l) => String(l.otherNonTaxSpecify || "").trim()).filter(Boolean))].join(", "),
   };
   const calc = useMemo(() => compute1601c(form), [form]);
   const secs = sections1601c(calc, form, info);
@@ -188,6 +285,14 @@ export function Form1601CPage({ data, setData, onNavigate }) {
   const sel = useRowSelection();
   const [picker, setPicker] = useState(false);
   const [editId, setEditId] = useState(null);
+  const [openItem, setOpenItem] = useState(null);
+  const goTo = (id) => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
+  // On screen: items 2 and 3 are set in the toolbar, and sourced figures open the records behind them.
+  const headerView = { ...secs.header, lines: secs.header.lines.map((l) => (l.k === "amended" ? { ...l, t: "ro", text: calc.t("amended", "No") } : l.k === "anyTaxWithheld" ? { ...l, t: "ro", text: anyTax } : l)) };
+  const part2View = { ...secs.part2,
+    headRight: <button className="tx-link" onClick={() => goTo("c16-employees")}>Employees and amounts ({lines.length})</button>,
+    lines: secs.part2.lines.map((l) => (ITEM_FIELD[l.k] && l.t === "calc" ? { ...l, onOpen: () => setOpenItem(l), openTitle: "Show the employees behind this amount" }
+      : l.k === "i26" ? { ...l, onOpen: () => goTo("c16-sched"), openTitle: "Go to Schedule 1" } : l)) };
   const issues = useMemo(() => yearIssues(data, year, monthIdx), [data.form1601c, data.compLimits, year, monthIdx]);
   const snap = form.filed && form.filedSnapshot ? form.filedSnapshot.v : null;
   const changedAfter = snap ? [["i14", "14"], ["i19", "19"], ["i25", "25"], ["i36", "36"]].filter(([k]) => Math.abs(num(snap[k]) - num(calc.v[k])) >= 0.005) : [];
@@ -220,6 +325,9 @@ export function Form1601CPage({ data, setData, onNavigate }) {
       sectionBlock(secs.relief, calc, form),
       sectionBlock(secs.part2, calc, form),
       paymentBlock(form, "Part III – Details of Payment (items 37 to 40)"),
+      { type: "table", title: "Part IV – Schedule 1: Adjustment of Taxes Withheld from Previous Month/s", head: SCHED_HEAD,
+        body: [...(calc.m("i26") ? [["Typed, no schedule", "", "", "", "", "", calc.m("i26")]] : []), ...(form.sched || []).map((r) => [r.month || "", r.datePaid || "", r.bank || "", r.number || "", num(r.taxPaid), num(r.shouldBeDue), schedAdjustment(r)])],
+        foot: ["Total (to Item 26)", "", "", "", "", "", calc.v.i26], numCols: [4, 5, 6] },
       { type: "table", title: "Annex: Employees' compensation for the month", sheet: "Employees", small: true,
         head: ["Employee", "TIN", ...LINE_FIELDS_1601C.slice(0, 7).map(([, h, n]) => `${h} (${n})`), "Total Non-Taxable (21)", "Taxable (22)", "Not Subj. to WHT (23)", "Net Taxable (24)", "Tax Withheld (25)"],
         body: lines.map((l) => { const rec = recById.get(l.employeeId); const c = computeLine1601c(l); return [employeeDisplayName(rec), formatEmployeeTin(rec && rec.tin), ...LINE_FIELDS_1601C.slice(0, 7).map(([k]) => num(l[k])), c.totalNonTax, c.taxable, num(l.notSubjectToWht), c.netTaxable, num(l.taxWithheld)]; }),
@@ -235,19 +343,36 @@ export function Form1601CPage({ data, setData, onNavigate }) {
       <SectionHeader icon={FileText} title="BIR Form 1601-C" subtitle="Monthly Remittance Return of Income Taxes Withheld on Compensation (January 2018 ENCS). An encoding worksheet for eBIRForms / eFPS — no .dat file."
         right={<WorksheetButtons hook={exp} />} />
       <ExportStatus status={exp.status} />
-      <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={[["tin", "TIN"], ["rdo", "RDO Code"], ["address", "Registered Address"], ["zipCode", "ZIP"], ["contactNumber", "Contact Number"], ["email", "Email Address"], ["withholdingCategory", "Category of Withholding Agent"]]} />
+      <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={[["tin", "TIN"], ["rdo", "RDO Code"], ["address", "Registered Address"], ["zipCode", "ZIP"], ["contactNumber", "Contact Number"], ["email", "Email Address"], ["withholdingCategory", "Category of Withholding Agent"], ["authorizedSignatory", "Authorized Signatory"]]} />
+      <div className="pnl-shell c16-shell">
+      <div className="pnl-toolbar">
       <ReturnStatusBar rt={rt} dueDefault={due} dueNote={monthIdx === 11 ? "December: January 25 · verify" : "verify weekends / holidays / eFPS"}
         onFiled={() => rt.patch({ filedSnapshot: snapshotOf(form) })} onUnfiled={() => rt.patch({ filedSnapshot: null })}>
-        <select className="io-select" value={monthIdx} onChange={(e) => setMonthIdx(Number(e.target.value))}>{MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}</select>
+        <select className="io-select" aria-label="Month" value={monthIdx} onChange={(e) => setMonthIdx(Number(e.target.value))}>{MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}</select>
         <YearSelect years={getAvailableYears(data)} value={year} onChange={setYear} />
+        <label className="c16-ctl">Amended Return <select className="io-select" value={calc.t("amended", "No")} onChange={(e) => rt.setM("amended", e.target.value)}><option>No</option><option>Yes</option></select></label>
+        <label className="c16-ctl">Any Taxes Withheld <select className="io-select" value={anyTax} onChange={(e) => rt.setM("anyTaxWithheld", e.target.value)}><option>No</option><option>Yes</option></select></label>
       </ReturnStatusBar>
+      </div>
+      <div className="pnl-card c16-body">
+      <div className="pnl-card-head">
+        <div className="pnl-card-title">1601-C: {MONTHS[monthIdx]} {year}</div>
+        <div className="pnl-company">{info0.name || "Company name not set"}</div>
+        <div className="pnl-currency">Total amount still due/(over-remittance), item 36: <strong>{fmtParen(calc.v.i36)}</strong></div>
+      </div>
       {changedAfter.length > 0 && <Notice>Records changed after filing. {changedAfter.map(([k, n]) => `Item ${n}: filed ${fmtParen(snap[k])}, now ${fmtParen(calc.v[k])}`).join(". ")}.</Notice>}
-      {calc.t("amended") === "Yes" && <Notice>Amended return: item 28 is unlocked. Key in the figures of the original filing (tax remitted in the return previously filed).</Notice>}
-      <FormSection section={secs.header} calc={calc} rt={{ ...rt, form: { ...form, m: { anyTaxWithheld: info.defaultAnyTax, ...(form.m || {}) } } }} />
+      {calc.t("amended") === "Yes" && <Notice>Amended return: enter the tax remitted in the return previously filed in item 28.</Notice>}
+      {anyTax === "No" && calc.v.i25 > 0 && <Notice>Any Taxes Withheld is No, but item 25 has tax withheld. Change it to Yes.</Notice>}
+      {anyTax === "Yes" && lines.length > 0 && !(calc.v.i25 > 0) && <Notice>Any Taxes Withheld is Yes, but item 25 is zero. eBIRForms rejects that. Change it to No.</Notice>}
+      <FormSection section={headerView} calc={calc} rt={rt} />
       <BackgroundBlock items={bgItems(info0)} onNavigate={onNavigate} />
       <FormSection section={secs.relief} calc={calc} rt={rt} />
+      <FormSection section={part2View} calc={calc} rt={rt} />
+      <Declaration data={data} rt={rt} text={DECLARATION_1601C} signatoryLabel={info0.indiv ? "Signature over Printed Name of Taxpayer/Authorized Representative/Tax Agent" : "Signature over Printed Name of President/Vice President/Authorized Officer or Representative/Tax Agent"} />
+      <PaymentDetails rt={rt} title="Part III – Details of Payment (items 37 to 40)" firstItem={37} amountDue={calc.v.i36} />
+      <AdjustmentSchedule rt={rt} calc={calc} year={year} monthIdx={monthIdx} />
 
-      <div className="tx-card">
+      <div className="tx-card" id="c16-employees">
         <div className="tx-card-head">
           <span>Employees' compensation for the month</span>
           <div className="io-toolbar">
@@ -306,16 +431,30 @@ export function Form1601CPage({ data, setData, onNavigate }) {
         </div>
       </div>
 
-      {anyTax === "No" && calc.v.i25 > 0 && <Notice>Item 3 says No, but item 25 has tax withheld. Change item 3 to Yes.</Notice>}
-      {anyTax === "Yes" && lines.length > 0 && !(calc.v.i25 > 0) && <Notice>Item 3 says Yes, but no tax was withheld. eBIRForms rejects Yes with a zero in item 25. Change item 3 to No.</Notice>}
-      <FormSection section={secs.part2} calc={calc} rt={rt} />
-      <PaymentDetails rt={rt} title="Part III – Details of Payment (items 37 to 40)" firstItem={37} amountDue={calc.v.i36} />
-      <Declaration data={data} rt={rt} />
+      </div>
+      </div>
+      <style>{C16_STYLE}</style>
+      {openItem && !editId && <ItemEmployeesModal item={openItem} lines={lines} recById={recById} total={calc.v[openItem.k]} onEdit={setEditId} onClose={() => setOpenItem(null)} />}
       {editId && <SalaryEditModal key={editId + key} data={data} setData={setData} employeeId={editId} monthKey={key} onClose={() => setEditId(null)} />}
       {picker && <EmployeePickerModal candidates={candidates} onCancel={() => setPicker(false)} onPick={addEmployees} />}
     </div>
   );
 }
+
+// The form sits in the statement card, so its surfaces and lines take that card's colors.
+const C16_STYLE = `
+  .c16-shell { max-width: none; }
+  .c16-body { --white: var(--pnl-bg-2); --bg-surface: var(--pnl-bg-2); --paper-deep: var(--pnl-bg-3); --table-header-bg: var(--pnl-bg-3); --table-total-bg: var(--pnl-bg-3); --table-row-alt: var(--pnl-bg-2); --table-row-hover: var(--pnl-bg-3);
+    --line: var(--pnl-border); --line-soft: var(--pnl-border); --border: var(--pnl-border); --ink: var(--pnl-text); --text-primary: var(--pnl-text); --ink-soft: var(--pnl-text-dim); --text-secondary: var(--pnl-text-dim); --green-deep: var(--pnl-text-strong);
+    color: var(--pnl-text); padding-top: 16px; }
+  .c16-body .pnl-card-head { margin-bottom: 14px; }
+  .c16-body .pnl-currency strong { color: var(--pnl-text-strong); }
+  .c16-shell .tx-statusbar { background: none; border: none; padding: 0; margin: 0; }
+  .c16-ctl { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--pnl-text-dim); }
+  .c16-body .tx-form .ledger-field { border-color: var(--pnl-border); }
+  .c16-sched td, .c16-sched td.num { min-width: 92px; width: auto; } .c16-sched td:first-child, .c16-sched td:last-child { min-width: 0; width: 32px; }
+  .c16-sched th { white-space: normal; vertical-align: bottom; } .c16-sched th.num-head { text-align: right; }
+`;
 
 export const bgItems = (i) => [
   ["6", "TIN", i.tinText], ["7", "RDO Code", i.rdo], ["8", "Withholding Agent's Name", i.name],

@@ -200,7 +200,7 @@ function renderCell(line, k, t, i, calc, rt, disabledAll) {
   const disabled = disabledAll || (typeof line.dis === "function" ? line.dis() : !!line.dis);
   const val = calc.v[k];
   const amtClass = line.due ? (val < 0 ? " tx-over" : val > 0 ? " tx-due" : "") : "";
-  if (t === "calc") return <td key={i} className={"num tx-calc" + amtClass}>{fmtParen(val)}</td>;
+  if (t === "calc") return <td key={i} className={"num tx-calc" + amtClass}>{line.onOpen ? <button className="tx-amt-btn" title={line.openTitle} onClick={line.onOpen}>{fmtParen(val)}</button> : fmtParen(val)}</td>;
   if (t === "auto") {
     return (
       <td key={i} className={"num" + amtClass}>
@@ -344,12 +344,13 @@ export function PaymentDetails({ rt, title = "Part III – Details of Payment", 
   );
 }
 
-export function Declaration({ data, rt, showTreasurer, signatoryLabel = "Signature over printed name of taxpayer / authorized representative" }) {
+const DECLARATION_TEXT = "I/We declare under the penalties of perjury that this return, and all its attachments, have been made in good faith, verified by me/us, and to the best of my/our knowledge and belief, is true and correct, pursuant to the provisions of the National Internal Revenue Code, as amended, and the regulations issued under authority thereof.";
+export function Declaration({ data, rt, showTreasurer, text = DECLARATION_TEXT, signatoryLabel = "Signature over printed name of taxpayer / authorized representative" }) {
   const c = data.company || {};
   return (
     <div className="tx-card">
       <div className="tx-card-head"><span>Declaration</span></div>
-      <div className="tx-note">I/We declare under the penalties of perjury that this return, and all its attachments, have been made in good faith, verified by me/us, and to the best of my/our knowledge and belief, is true and correct, pursuant to the provisions of the National Internal Revenue Code, as amended, and the regulations issued under authority thereof.</div>
+      <div className="tx-note">{text}</div>
       <div className="tx-bg-grid">
         <div className="tx-bg-item"><span className="tx-no"></span><span className="tx-bg-label">{signatoryLabel}</span><span className="tx-bg-value">{c.authorizedSignatory || "— set in Company Details —"}</span></div>
         <div className="tx-bg-item"><span className="tx-no"></span><span className="tx-bg-label">Title / Position</span><span className="tx-bg-value">{c.signatoryPosition || "—"}</span></div>
@@ -645,6 +646,9 @@ export function TaxStyle() {
       .tx-icon-btn { border: none; background: transparent; color: var(--ink-soft); cursor: pointer; padding: 2px; border-radius: 4px; display: inline-flex; }
       .tx-icon-btn:hover { background: var(--paper-deep); color: var(--green); }
       .tx-amt { padding: 4px 2px; }
+      .tx-amt-btn { border: none; background: none; padding: 2px; font: inherit; color: var(--accent); cursor: pointer; border-radius: 4px; text-decoration: underline dotted; text-underline-offset: 3px; }
+      .tx-amt-btn:hover { text-decoration-style: solid; }
+      .tx-amt-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
       .tx-ro { color: var(--ink-soft); }
       .tx-link { border: none; background: transparent; color: var(--green); font-weight: 600; cursor: pointer; padding: 0; font-size: 12px; text-decoration: underline; }
       .tx-bg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0; }
