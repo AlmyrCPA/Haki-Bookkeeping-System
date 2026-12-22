@@ -7,7 +7,7 @@
 //
 // Storage: data[storeKey][periodKey] = {
 //   m: { [key]: typed value },          manual items and header answers
-//   overrides: { [key]: value },        typed replacements for auto-filled items ("Reset to computed" deletes)
+//   overrides: { [key]: value },        typed replacements for auto-filled items ("Reset to computed" blanks it)
 //   payment: { cashDebit, check, taxDebit, others: { bank, number, date, amount, specify } }, ror: { refNo, date },
 //   attach: { [key]: true }, filed, dateFiled, filedRef, dueDate, preparedSnapshot, ...form-specific fields
 // }
@@ -145,7 +145,8 @@ export function useReturn(data, setData, storeKey, periodKey, defaults) {
     update: (fn) => write(fn),
     setM: (k, v) => write((cur) => ({ ...cur, m: { ...(cur.m || {}), [k]: v } })),
     setOverride: (k, v) => write((cur) => ({ ...cur, overrides: { ...(cur.overrides || {}), [k]: v } })),
-    resetOverride: (k) => write((cur) => { const o = { ...(cur.overrides || {}) }; delete o[k]; return { ...cur, overrides: o }; }),
+    // Blank, not deleted: saving merges into the stored record, so a deleted key would come back.
+    resetOverride: (k) => write((cur) => ({ ...cur, overrides: { ...(cur.overrides || {}), [k]: "" } })),
   };
 }
 
