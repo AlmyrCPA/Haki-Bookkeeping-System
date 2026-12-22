@@ -65,6 +65,13 @@ function sections0619e(c, info) {
 const bg0619 = (i) => [["7", "TIN", i.tinText], ["8", "RDO Code", i.rdo], ["9", "Withholding Agent's Name", i.name], ["10", "Registered Address", i.address], ["10A", "ZIP Code", i.zip], ["11", "Contact Number", i.contact], ["12", "Category of Withholding Agent", i.category], ["13", "Email Address", i.email]];
 const bg1601eq = (i) => [["6", "TIN", i.tinText], ["7", "RDO Code", i.rdo], ["8", "Withholding Agent's Name", i.name], ["9", "Registered Address", i.address], ["9A", "ZIP Code", i.zip], ["10", "Contact Number", i.contact], ["11", "Category of Withholding Agent", i.category], ["12", "Email Address", i.email]];
 
+// What was paid for a return in all. On an amended one that is the original payment, typed on the form
+// (item 15 of the 0619-E, item 22 of the 1601-EQ), plus anything additional.
+export function ewtPaidInAll(calc, originalKey, dueKey) {
+  const original = num(calc.v[originalKey]), due = num(calc.v[dueKey]);
+  return round2(original ? original + Math.max(0, due) : due);
+}
+
 // Writes a filed return's payment into the EWT Schedule settlement block (data.ewtSchedule[year][monthIdx]).
 function ewtWriteThrough(setData, year, monthIdx, form, paid) {
   const p = form.payment || {};
@@ -104,7 +111,7 @@ function Form0619E({ data, setData, onNavigate, year, setYear, onGoQuarter }) {
     <ExportStatus status={exp.status} />
     <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={PREREQ} />
     <ReturnStatusBar rt={rt} dueDefault={third ? null : due} dueNote="10th of the following month · eFPS filers follow their own deadlines · verify"
-      onFiled={(m) => ewtWriteThrough(setData, year, monthIdx, { ...form, dateFiled: m.date, filedRef: m.ref }, calc.v.i16)}>
+      onFiled={(m) => ewtWriteThrough(setData, year, monthIdx, { ...form, dateFiled: m.date, filedRef: m.ref }, ewtPaidInAll(calc, "i15", "i16"))}>
       <select className="io-select" value={monthIdx} onChange={(e) => setMonthIdx(Number(e.target.value))}>{MONTHS.map((m, i) => <option key={m} value={i}>{m}{i % 3 === 2 ? " (paid with 1601-EQ)" : ""}</option>)}</select>
       <YearSelect years={getAvailableYears(data)} value={year} onChange={setYear} />
     </ReturnStatusBar>
@@ -117,7 +124,7 @@ function Form0619E({ data, setData, onNavigate, year, setYear, onGoQuarter }) {
       <div id="ewt-part2"><FormSection section={secs.part2} calc={calc} rt={rt} /></div>
       <PaymentDetails rt={rt} title="Part III – Details of Payment (items 19 to 22)" firstItem={19} amountDue={calc.v.i18} />
       <Declaration data={data} rt={rt} />
-      <div className="rc-warn">Marking the 0619-E as filed writes item 16, the filing date and the payment details into the EWT Schedule's PAID columns for {MONTHS[monthIdx]}.</div>
+      <div className="rc-warn">Marking the 0619-E as filed writes item 16 (plus the original payment in item 15, if amended), the filing date and the payment details into the EWT Schedule's PAID columns for {MONTHS[monthIdx]}.</div>
     </>)}
   </>);
 }
@@ -271,7 +278,7 @@ function Form1601EQ({ data, setData, postings, onNavigate, year, setYear, q, set
     <ExportStatus status={exp.status} />
     <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={PREREQ} />
     <ReturnStatusBar rt={rt} dueDefault={due1601eq(year, q)} dueNote="last day of the month after the quarter · verify"
-      onFiled={(m) => { rt.patch({ snapshot0619: { m1, m2 } }); ewtWriteThrough(setData, year, m3i, { ...form, dateFiled: m.date, filedRef: m.ref }, Math.max(0, calc.v.i31)); }}>
+      onFiled={(m) => { rt.patch({ snapshot0619: { m1, m2 } }); ewtWriteThrough(setData, year, m3i, { ...form, dateFiled: m.date, filedRef: m.ref }, Math.max(0, ewtPaidInAll(calc, "i22", "i31"))); }}>
       <select className="io-select" value={q} onChange={(e) => setQ(Number(e.target.value))}>{[1, 2, 3, 4].map((x) => <option key={x} value={x}>{["1st", "2nd", "3rd", "4th"][x - 1]} Quarter</option>)}</select>
       <YearSelect years={getAvailableYears(data)} value={year} onChange={setYear} />
     </ReturnStatusBar>
@@ -290,7 +297,7 @@ function Form1601EQ({ data, setData, postings, onNavigate, year, setYear, q, set
       { label: "vs GL 2300 Withholding Taxes Expanded (credits in the quarter)", a: calc.v.i19, b: gl },
     ]} causes="ATCs missing an EWT Group; ATC-tagged rows with a bad date; manual General Journal credits to 2300; or an override of an ATC row." />
     <Declaration data={data} rt={rt} />
-    <div className="rc-warn">Marking the 1601-EQ as filed writes the amount paid with it (item 30, if positive) into the EWT Schedule's PAID column for {MONTHS[m3i]}.</div>
+    <div className="rc-warn">Marking the 1601-EQ as filed writes the amount paid with it (item 30, if positive, plus the original payment in item 22, if amended) into the EWT Schedule's PAID column for {MONTHS[m3i]}.</div>
   </>);
 }
 
