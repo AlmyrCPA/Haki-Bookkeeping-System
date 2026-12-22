@@ -264,7 +264,7 @@ export function SubTabs({ tabs, value, onChange }) {
   );
 }
 
-export function ReturnStatusBar({ rt, dueDefault, dueNote = "verify weekends / holidays / eFPS", onFiled, onUnfiled, children, extra }) {
+export function ReturnStatusBar({ rt, dueDefault, dueNote = "verify weekends / holidays / eFPS", onFiled, onUnfiled, confirmFiled, children, extra }) {
   const [modal, setModal] = useState(null);
   const f = rt.form;
   const due = f.dueDate || (dueDefault ? mdy(dueDefault) : "");
@@ -286,10 +286,11 @@ export function ReturnStatusBar({ rt, dueDefault, dueNote = "verify weekends / h
           : <button className="io-btn" onClick={() => setModal({ date: todayMDY(), ref: "" })}><Check size={13} /> Mark as filed</button>}
       </div>
       {modal && (
-        <EntryModalShell title="Mark as filed" submitLabel="Mark as filed" onCancel={() => setModal(null)}
+        <EntryModalShell title="Mark as filed" submitLabel="Mark as filed" submitDisabled={!!confirmFiled && !modal.ok} onCancel={() => setModal(null)}
           onSubmit={() => { rt.patch({ filed: true, dateFiled: toMDY(modal.date), filedRef: modal.ref }); onFiled && onFiled(modal); setModal(null); }}>
           <LabeledField label="Date filed"><Field type="date" value={modal.date} onChange={(v) => setModal((m) => ({ ...m, date: v }))} /></LabeledField>
           <LabeledField label="Reference (filing reference / TRN, optional)" wide><Field value={modal.ref} onChange={(v) => setModal((m) => ({ ...m, ref: v }))} /></LabeledField>
+          {confirmFiled && <label className="sal-full sal-check"><input type="checkbox" checked={!!modal.ok} onChange={(e) => setModal((m) => ({ ...m, ok: e.target.checked }))} /> {confirmFiled}</label>}
         </EntryModalShell>
       )}
     </div>
@@ -679,6 +680,8 @@ export function TaxStyle() {
       .modal-body.sal-review { display: block; }
       .modal-box.sal-review-box { max-width: min(1120px, 95vw); }
       .sal-full { grid-column: 1 / -1; min-width: 0; }
+      .ebir-steps, .ebir-list { padding-left: 20px; font-size: 13px; line-height: 1.55; } .ebir-steps li, .ebir-list li { margin-bottom: 6px; }
+      .ebir-totals td { padding: 6px 8px !important; }
       .sal-check { display: block; font-size: 12.5px; margin: 0 0 12px; }
       .import-preview-scroll.sal-rows { max-height: 42vh; }
       .import-preview-scroll.sal-rows td { vertical-align: top; }

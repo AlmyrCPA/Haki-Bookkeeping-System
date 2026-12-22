@@ -19,6 +19,8 @@ import { SalaryEditModal, SalaryExcelBar } from "./MonthlySalaries";
 import { CHECKS, checkMonth, tieBase } from "./compTie";
 import { CompTieOut, TieChip } from "./CompTieOut";
 import { total1604c } from "./AnnualInfo";
+import { ebirDraft } from "./ebirMap";
+import { EbirModal } from "./EbirModal";
 
 export const LINE_FIELDS_1601C = [
   ["totalComp", "Total Compensation", "14"],
@@ -294,6 +296,7 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
   const [picker, setPicker] = useState(false);
   const [editId, setEditId] = useState(null);
   const [openItem, setOpenItem] = useState(null);
+  const [ebir, setEbir] = useState(false);
   const goTo = (id) => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
   // On screen: items 2 and 3 are set in the toolbar, and sourced figures open the records behind them.
   const headerView = { ...secs.header, lines: secs.header.lines.map((l) => (l.k === "amended" ? { ...l, t: "ro", text: calc.t("amended", "No") } : l.k === "anyTaxWithheld" ? { ...l, t: "ro", text: anyTax } : l)) };
@@ -348,15 +351,16 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
   return (
     <div>
       <TaxStyle />
-      <SectionHeader icon={FileText} title="BIR Form 1601-C" subtitle="Monthly Remittance Return of Income Taxes Withheld on Compensation (January 2018 ENCS). An encoding worksheet for eBIRForms / eFPS — no .dat file."
-        right={<WorksheetButtons hook={exp} />} />
+      <SectionHeader icon={FileText} title="BIR Form 1601-C" subtitle="Monthly Remittance Return of Income Taxes Withheld on Compensation (January 2018 ENCS). Download a draft for eBIRForms, or a worksheet for eFPS."
+        right={<div className="header-actions"><button className="io-btn accent" onClick={() => setEbir(true)}><FileText size={13} /> Download eBIRForms File</button><WorksheetButtons hook={exp} /></div>} />
       <ExportStatus status={exp.status} />
       <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={[["tin", "TIN"], ["rdo", "RDO Code"], ["address", "Registered Address"], ["zipCode", "ZIP"], ["contactNumber", "Contact Number"], ["email", "Email Address"], ["withholdingCategory", "Category of Withholding Agent"], ["authorizedSignatory", "Authorized Signatory"]]} />
       <SubTabs tabs={[["return", "Return"], ["tie", "GL Tie-out"]]} value={ui.view} onChange={(v) => setUi({ view: v })} />
       <div className="pnl-shell c16-shell">
       <div className="pnl-toolbar">
       {isTie ? <YearSelect years={getAvailableYears(data)} value={year} onChange={setYear} /> : <ReturnStatusBar extra={<TieChip status={tie.status} variance={tie.variance} onClick={() => setUi({ view: "tie", check: "A", month: tie.status === "variance" ? monthIdx : null })} />} rt={rt} dueDefault={due} dueNote={monthIdx === 11 ? "December: January 25 · verify" : "verify weekends / holidays / eFPS"}
-        onFiled={() => rt.patch({ filedSnapshot: snapshotOf(form) })} onUnfiled={() => rt.patch({ filedSnapshot: null })}>
+        onFiled={() => rt.patch({ filedSnapshot: snapshotOf(form) })} onUnfiled={() => rt.patch({ filedSnapshot: null })}
+        confirmFiled={<>Item 14 ({fmtParen(calc.v.i14)}), item 25 ({fmtParen(calc.v.i25)}) and item 36 ({fmtParen(calc.v.i36)}) match the submitted return. If you changed anything in eBIRForms, enter it here first.</>}>
         <select className="io-select" aria-label="Month" value={monthIdx} onChange={(e) => setMonthIdx(Number(e.target.value))}>{MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}</select>
         <YearSelect years={getAvailableYears(data)} value={year} onChange={setYear} />
         <label className="c16-ctl">Amended Return <select className="io-select" value={calc.t("amended", "No")} onChange={(e) => rt.setM("amended", e.target.value)}><option>No</option><option>Yes</option></select></label>
@@ -374,10 +378,10 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
       {calc.t("amended") === "Yes" && <Notice>Amended return: enter the tax remitted in the return previously filed in item 28.</Notice>}
       {anyTax === "No" && calc.v.i25 > 0 && <Notice>Any Taxes Withheld is No, but item 25 has tax withheld. Change it to Yes.</Notice>}
       {anyTax === "Yes" && lines.length > 0 && !(calc.v.i25 > 0) && <Notice>Any Taxes Withheld is Yes, but item 25 is zero. eBIRForms rejects that. Change it to No.</Notice>}
-      <FormSection section={headerView} calc={calc} rt={rt} />
+      <div id="c16-header"><FormSection section={headerView} calc={calc} rt={rt} /></div>
       <BackgroundBlock items={bgItems(info0)} onNavigate={onNavigate} />
       <FormSection section={secs.relief} calc={calc} rt={rt} />
-      <FormSection section={part2View} calc={calc} rt={rt} />
+      <div id="c16-part2"><FormSection section={part2View} calc={calc} rt={rt} /></div>
       <Declaration data={data} rt={rt} text={DECLARATION_1601C} signatoryLabel={info0.indiv ? "Signature over Printed Name of Taxpayer/Authorized Representative/Tax Agent" : "Signature over Printed Name of President/Vice President/Authorized Officer or Representative/Tax Agent"} />
       <PaymentDetails rt={rt} title="Part III – Details of Payment (items 37 to 40)" firstItem={37} amountDue={calc.v.i36} />
       <AdjustmentSchedule rt={rt} calc={calc} year={year} monthIdx={monthIdx} />
@@ -445,6 +449,9 @@ export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry
       </div>
       </div>
       <style>{C16_STYLE}</style>
+      {ebir && <EbirModal result={ebirDraft({ data, form, calc, year, monthIdx, anyTax, other20: info.other20, tie, changedAfter: changedAfter.length > 0 })} period={`${MONTHS[monthIdx]} ${year}`}
+        amended={calc.t("amended") === "Yes"} amendNo={calc.t("amendNo", 1)} onAmendNo={(v) => rt.setM("amendNo", v)} onClose={() => setEbir(false)}
+        onGo={(place) => { setEbir(false); if (place === "company") onNavigate("company"); else { setUi({ view: "return" }); setTimeout(() => goTo(place), 60); } }} />}
       {openItem && !editId && <ItemEmployeesModal item={openItem} lines={lines} recById={recById} total={calc.v[openItem.k]} onEdit={setEditId} onClose={() => setOpenItem(null)} />}
       {editId && <SalaryEditModal key={editId + key} data={data} setData={setData} employeeId={editId} monthKey={key} onClose={() => setEditId(null)} />}
       {picker && <EmployeePickerModal candidates={candidates} onCancel={() => setPicker(false)} onPick={addEmployees} />}
