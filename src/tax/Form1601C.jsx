@@ -48,9 +48,9 @@ export function lineWarnings1601c(l, rec) {
 // The whole return's computation. Also used by the 1604-C (Part II monthly remittances, reconciliation).
 export function compute1601c(form) {
   const c = makeCalc(form);
-  const none = c.t("anyTaxWithheld", "") === "No";
   const lines = form.lines || [];
-  const sum = (k) => (none ? 0 : round2(lines.reduce((s, l) => s + num(l[k]), 0)));
+  // Item 3 only says whether tax was withheld. Compensation is reported either way.
+  const sum = (k) => round2(lines.reduce((s, l) => s + num(l[k]), 0));
   c.set("i14", sum("totalComp"));
   c.set("i15", sum("mweBasic"));
   c.set("i16", sum("mweOtherPay"));
@@ -63,7 +63,7 @@ export function compute1601c(form) {
   c.set("i23", sum("notSubjectToWht"));
   c.set("i24", c.v.i22 - c.v.i23);
   c.set("i25", sum("taxWithheld"));
-  c.set("i26", none ? 0 : c.m("i26"));
+  c.man("i26");
   c.set("i27", c.v.i25 + c.v.i26);
   c.set("i28", c.t("amended") === "Yes" ? c.m("i28") : 0);
   c.set("i29", c.m("i29"));
@@ -80,13 +80,12 @@ export const due1601c = (year, monthIdx) => (monthIdx === 11 ? new Date(year + 1
 const r = (k) => (ref) => ref(k);
 function sections1601c(c, form, info) {
   const amended = c.t("amended") === "Yes";
-  const none = c.t("anyTaxWithheld", "") === "No";
   return {
     header: {
       title: "Return Header (items 1 to 5)", lines: [
         { no: "1", label: "For the Month (MM/YYYY)", k: "_month", t: "ro", text: info.monthLabel },
         { no: "2", label: "Amended Return?", k: "amended", t: "yesno", dflt: "No" },
-        { no: "3", label: "Any Taxes Withheld?", k: "anyTaxWithheld", t: "select", opts: ["Yes", "No"], dflt: info.defaultAnyTax, note: "Defaults to Yes when total tax withheld is more than zero. \"No\" zeroes the form." },
+        { no: "3", label: "Any Taxes Withheld?", k: "anyTaxWithheld", t: "select", opts: ["Yes", "No"], dflt: info.defaultAnyTax, note: "Yes only when item 25 is above zero. Compensation is still reported in item 14 when the answer is No." },
         { no: "4", label: "Number of Sheet/s Attached", k: "sheetsAttached", t: "int" },
         { no: "5", label: "ATC", k: "_atc", t: "ro", text: info.atc },
       ],
@@ -112,7 +111,7 @@ function sections1601c(c, form, info) {
         { no: "23", label: "Less: Taxable compensation not subject to withholding tax (for employees, other than MWEs, receiving ₱250,000 & below for the year)", k: "i23", t: "calc" },
         { no: "24", label: "Net Taxable Compensation (item 22 less item 23)", k: "i24", t: "calc", strong: true, f: (ref) => `${ref("i22")}-${ref("i23")}` },
         { no: "25", label: "Total Taxes Withheld", k: "i25", t: "calc", strong: true },
-        { no: "26", label: "Add/(Less): Adjustment of Taxes Withheld from Previous Month/s (from Part IV-A item 4; negative allowed)", k: "i26", t: "man", dis: none },
+        { no: "26", label: "Add/(Less): Adjustment of Taxes Withheld from Previous Month/s (from Part IV-A item 4; negative allowed)", k: "i26", t: "man" },
         { no: "27", label: "Taxes Withheld for Remittance (sum of items 25 and 26)", k: "i27", t: "calc", strong: true, f: (ref) => `${ref("i25")}+${ref("i26")}` },
         { no: "28", label: "Less: Tax Remitted in Return Previously Filed, if this is an amended return", k: "i28", t: "man", dis: !amended },
         { no: "29", label: "Other Remittances Made (specify)", k: "i29", t: "man" },
@@ -180,12 +179,11 @@ export function Form1601CPage({ data, setData, onNavigate }) {
   const info = {
     monthLabel: `${String(monthIdx + 1).padStart(2, "0")}/${year}`,
     atc: info0.category === "Government" ? "WW020" : "WW010",
-    defaultAnyTax: totalTax > 0 || lines.length === 0 ? "Yes" : "No",
+    defaultAnyTax: totalTax > 0 ? "Yes" : "No",
   };
-  // Only an explicit "No" zeroes the form; the default merely suggests the answer for the worksheet.
   const calc = useMemo(() => compute1601c(form), [form]);
   const secs = sections1601c(calc, form, info);
-  const none = calc.t("anyTaxWithheld", "") === "No";
+  const anyTax = calc.t("anyTaxWithheld", info.defaultAnyTax);
   const sel = useRowSelection();
   const [picker, setPicker] = useState(false);
 
@@ -246,9 +244,9 @@ export function Form1601CPage({ data, setData, onNavigate }) {
         <div className="tx-card-head">
           <span>Employees' compensation for the month</span>
           <div className="io-toolbar">
-            <button className="io-btn" onClick={() => setPicker(true)} disabled={none}><Plus size={13} /> Add employee</button>
-            <button className="io-btn" onClick={() => addEmployees(candidates.map((e) => e.id))} disabled={none || !candidates.length}><Users size={13} /> Add all active employees ({candidates.length})</button>
-            <button className="io-btn" onClick={copyPrev} disabled={none || !prevLines.length} title="Copies the employee list and pay of the previous month. Tax withheld is left blank."><Copy size={13} /> Copy lines from previous month</button>
+            <button className="io-btn" onClick={() => setPicker(true)}><Plus size={13} /> Add employee</button>
+            <button className="io-btn" onClick={() => addEmployees(candidates.map((e) => e.id))} disabled={!candidates.length}><Users size={13} /> Add all active employees ({candidates.length})</button>
+            <button className="io-btn" onClick={copyPrev} disabled={!prevLines.length} title="Copies the employee list and pay of the previous month. Tax withheld is left blank."><Copy size={13} /> Copy lines from previous month</button>
           </div>
         </div>
         {records.length === 0 && <div className="tx-note">No employees yet. Add them in Setup → Employees Record. {onNavigate && <button className="tx-link" onClick={() => onNavigate("employeerecords")}>Open Employees Record</button>}</div>}
@@ -278,12 +276,12 @@ export function Form1601CPage({ data, setData, onNavigate }) {
                       {num(l.otherNonTax) !== 0 && <div style={{ maxWidth: 220 }}><Field value={l.otherNonTaxSpecify} onChange={(v) => setCell(l.id, "otherNonTaxSpecify", v)} placeholder="Other non-taxable: specify" /></div>}
                     </td>
                     <td>{rec ? formatEmployeeTin(rec.tin) : ""}</td>
-                    {LINE_FIELDS_1601C.slice(0, 7).map(([k]) => <td key={k}><NumberField value={l[k]} onChange={(v) => setCell(l.id, k, v)} align="right" disabled={none} /></td>)}
+                    {LINE_FIELDS_1601C.slice(0, 7).map(([k]) => <td key={k}><NumberField value={l[k]} onChange={(v) => setCell(l.id, k, v)} align="right" /></td>)}
                     <td className="num">{fmtPlain(c.totalNonTax)}</td>
                     <td className="num">{fmtParen(c.taxable)}</td>
-                    <td><NumberField value={l.notSubjectToWht} onChange={(v) => setCell(l.id, "notSubjectToWht", v)} align="right" disabled={none} /></td>
+                    <td><NumberField value={l.notSubjectToWht} onChange={(v) => setCell(l.id, "notSubjectToWht", v)} align="right" /></td>
                     <td className="num">{fmtParen(c.netTaxable)}</td>
-                    <td><NumberField value={l.taxWithheld} onChange={(v) => setCell(l.id, "taxWithheld", v)} align="right" disabled={none} /></td>
+                    <td><NumberField value={l.taxWithheld} onChange={(v) => setCell(l.id, "taxWithheld", v)} align="right" /></td>
                   </tr>
                 );
               })}
@@ -300,7 +298,8 @@ export function Form1601CPage({ data, setData, onNavigate }) {
         </div>
       </div>
 
-      {none && <Notice tone="info">Any Taxes Withheld = No: the employee lines and Part II are zeroed.</Notice>}
+      {anyTax === "No" && calc.v.i25 > 0 && <Notice>Item 3 says No, but item 25 has tax withheld. Change item 3 to Yes.</Notice>}
+      {anyTax === "Yes" && lines.length > 0 && !(calc.v.i25 > 0) && <Notice>Item 3 says Yes, but no tax was withheld. eBIRForms rejects Yes with a zero in item 25. Change item 3 to No.</Notice>}
       <FormSection section={secs.part2} calc={calc} rt={rt} />
       <PaymentDetails rt={rt} title="Part III – Details of Payment (items 37 to 40)" firstItem={37} amountDue={calc.v.i36} />
       <Declaration data={data} rt={rt} />

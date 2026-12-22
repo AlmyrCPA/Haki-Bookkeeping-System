@@ -44,7 +44,7 @@ export function buildCompAlphalist(data, year) {
   const sums = new Map();
   for (let m = 0; m < 12; m++) {
     const f = (data.form1601c || {})[monthKey(year, m)];
-    if (!f || ((f.m || {}).anyTaxWithheld === "No")) continue;
+    if (!f) continue;
     (f.lines || []).forEach((l) => {
       const s = sums.get(l.employeeId) || { totalComp: 0, mweBasic: 0, mweOtherPay: 0, thirteenthOther: 0, deMinimis: 0, mandatoryContrib: 0, otherNonTax: 0, notSubjectToWht: 0, taxWithheld: 0, months: Array(12).fill(0), taxMonths: Array(12).fill(0) };
       ["totalComp", "mweBasic", "mweOtherPay", "thirteenthOther", "deMinimis", "mandatoryContrib", "otherNonTax", "notSubjectToWht", "taxWithheld"].forEach((k) => { s[k] += num(l[k]); });
