@@ -11,11 +11,14 @@ import {
 import {
   TaxStyle, makeCalc, useReturn, FormSection, ReturnStatusBar, BackgroundBlock, CompanyPrereqWarning, PaymentDetails,
   Declaration, companyInfo, monthKey, sectionBlock, infoBlock, paymentBlock, signatureBlock, useWorksheetExport,
-  WorksheetButtons, ExportStatus, YearSelect, Notice,
+  WorksheetButtons, ExportStatus, YearSelect, Notice, SubTabs,
 } from "./shared";
 import { employeeDisplayName, formatEmployeeTin, isMweRecord, employedDuring } from "./EmployeesRecord";
 import { payOf, lineIsMwe, changeLines, snapshotOf, yearIssues } from "./salary";
 import { SalaryEditModal, SalaryExcelBar } from "./MonthlySalaries";
+import { CHECKS, checkMonth, tieBase } from "./compTie";
+import { CompTieOut, TieChip } from "./CompTieOut";
+import { total1604c } from "./AnnualInfo";
 
 export const LINE_FIELDS_1601C = [
   ["totalComp", "Total Compensation", "14"],
@@ -261,10 +264,15 @@ const newLine = (rec, copyFrom) => {
   return { id: uid(), employeeId: rec.id, pay };
 };
 
-export function Form1601CPage({ data, setData, onNavigate }) {
+export function Form1601CPage({ data, setData, postings, onNavigate, onOpenEntry, ui: savedUi, setUi }) {
   const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
-  const [monthIdx, setMonthIdx] = useState(now.getMonth());
+  const ui = { year: now.getFullYear(), monthIdx: now.getMonth(), view: "return", check: "A", month: null, ...(savedUi || {}) };
+  const { year, monthIdx } = ui;
+  const setYear = (v) => setUi({ year: v, month: null });
+  const setMonthIdx = (v) => setUi({ monthIdx: v });
+  const base = useMemo(() => tieBase(data, postings), [data, postings]);
+  const tie = checkMonth(base, CHECKS[0], year * 12 + monthIdx);
+  const isTie = ui.view === "tie";
   const key = monthKey(year, monthIdx);
   const rt = useReturn(data, setData, "form1601c", key, { lines: [] });
   const form = rt.form;
@@ -344,17 +352,19 @@ export function Form1601CPage({ data, setData, onNavigate }) {
         right={<WorksheetButtons hook={exp} />} />
       <ExportStatus status={exp.status} />
       <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={[["tin", "TIN"], ["rdo", "RDO Code"], ["address", "Registered Address"], ["zipCode", "ZIP"], ["contactNumber", "Contact Number"], ["email", "Email Address"], ["withholdingCategory", "Category of Withholding Agent"], ["authorizedSignatory", "Authorized Signatory"]]} />
+      <SubTabs tabs={[["return", "Return"], ["tie", "GL Tie-out"]]} value={ui.view} onChange={(v) => setUi({ view: v })} />
       <div className="pnl-shell c16-shell">
       <div className="pnl-toolbar">
-      <ReturnStatusBar rt={rt} dueDefault={due} dueNote={monthIdx === 11 ? "December: January 25 · verify" : "verify weekends / holidays / eFPS"}
+      {isTie ? <YearSelect years={getAvailableYears(data)} value={year} onChange={setYear} /> : <ReturnStatusBar extra={<TieChip status={tie.status} variance={tie.variance} onClick={() => setUi({ view: "tie", check: "A", month: tie.status === "variance" ? monthIdx : null })} />} rt={rt} dueDefault={due} dueNote={monthIdx === 11 ? "December: January 25 · verify" : "verify weekends / holidays / eFPS"}
         onFiled={() => rt.patch({ filedSnapshot: snapshotOf(form) })} onUnfiled={() => rt.patch({ filedSnapshot: null })}>
         <select className="io-select" aria-label="Month" value={monthIdx} onChange={(e) => setMonthIdx(Number(e.target.value))}>{MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}</select>
         <YearSelect years={getAvailableYears(data)} value={year} onChange={setYear} />
         <label className="c16-ctl">Amended Return <select className="io-select" value={calc.t("amended", "No")} onChange={(e) => rt.setM("amended", e.target.value)}><option>No</option><option>Yes</option></select></label>
         <label className="c16-ctl">Any Taxes Withheld <select className="io-select" value={anyTax} onChange={(e) => rt.setM("anyTaxWithheld", e.target.value)}><option>No</option><option>Yes</option></select></label>
-      </ReturnStatusBar>
+      </ReturnStatusBar>}
       </div>
       <div className="pnl-card c16-body">
+      {isTie ? <CompTieOut data={data} setData={setData} base={base} year={year} ui={ui} setUi={setUi} onOpenEntry={onOpenEntry} total1604c={total1604c(data, year)} /> : <>
       <div className="pnl-card-head">
         <div className="pnl-card-title">1601-C: {MONTHS[monthIdx]} {year}</div>
         <div className="pnl-company">{info0.name || "Company name not set"}</div>
@@ -431,6 +441,7 @@ export function Form1601CPage({ data, setData, onNavigate }) {
         </div>
       </div>
 
+      </>}
       </div>
       </div>
       <style>{C16_STYLE}</style>
@@ -453,6 +464,15 @@ const C16_STYLE = `
   .c16-ctl { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--pnl-text-dim); }
   .c16-body .tx-form .ledger-field { border-color: var(--pnl-border); }
   .c16-sched td, .c16-sched td.num { min-width: 92px; width: auto; } .c16-sched td:first-child, .c16-sched td:last-child { min-width: 0; width: 32px; }
+  .tie-chip { cursor: pointer; font-family: inherit; }
+  .tie-table .tx-pill { white-space: nowrap; }
+  .tie-table td, .tie-table tfoot td { padding: 7px 8px !important; } .tie-table thead th { white-space: normal; vertical-align: bottom; }
+  .tie-group td { font-weight: 600; background: var(--table-header-bg); padding: 7px 8px !important; }
+  .tie-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; padding: 12px; }
+  #tie-detail .ledger-table tbody td, #tie-payments .ledger-table tbody td { padding: 6px 8px; }
+  .tie-side-head { font-size: 12px; font-weight: 600; margin-bottom: 6px; color: var(--pnl-text-strong); }
+  .tie-block { margin-bottom: 14px; } .tie-block-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .tie-accts { max-height: 150px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin-top: 4px; font-size: 12.5px; display: grid; gap: 4px; }
   .c16-sched th { white-space: normal; vertical-align: bottom; } .c16-sched th.num-head { text-align: right; }
 `;
 

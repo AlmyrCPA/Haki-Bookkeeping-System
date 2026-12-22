@@ -114,6 +114,12 @@ function compute1604c(form, rem, alpha) {
   return c;
 }
 
+// Total tax withheld as adjusted, as on the 1604-C.
+export function total1604c(data, year) {
+  const form = (data.form1604c || {})[String(year)] || {};
+  return compute1604c(form, compRemittances(data, year), buildCompAlphalist(data, year)).v.p3_adjusted;
+}
+
 function sections1604c(c, info) {
   return {
     header: { title: "Header (items 1 to 3)", lines: [

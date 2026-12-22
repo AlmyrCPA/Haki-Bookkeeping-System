@@ -2507,6 +2507,7 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
   const [saveState, setSaveState] = useState("idle"); // idle | saving | saved
   // Income Statement view, dates and expanded rows — kept while other pages are open, per client.
   const [pnlUi, setPnlUi] = useState({ clientId: null, ui: null });
+  const [c16Ui, setC16Ui] = useState({ clientId: null, ui: null }); // 1601-C month and view, kept the same way
   // An entry opened from a report: its book shows only that entry until the user goes back or shows all.
   const [focusEntry, setFocusEntry] = useState(null); // { clientId, journalKey, rowId, ref, from, fromLabel }
   const openEntry = (from, fromLabel) => (p) => {
@@ -2738,7 +2739,8 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "form2307" && <Form2307Page data={data} setData={guardedSetData} />}
           {page === "alphalist" && <AlphalistEmployeesPage data={data} setData={guardedSetData} />}
           {page === "employeerecords" && <EmployeesRecordPage data={data} setData={guardedSetData} />}
-          {page === "form1601c" && <Form1601CPage data={data} setData={guardedSetData} postings={postings} onNavigate={setPage} />}
+          {page === "form1601c" && <Form1601CPage key={clientId} data={data} setData={guardedSetData} postings={postings} onNavigate={setPage}
+            ui={c16Ui.clientId === clientId ? c16Ui.ui : null} setUi={(patch) => setC16Ui((p) => ({ clientId, ui: { ...(p.clientId === clientId ? p.ui : null), ...patch } }))} onOpenEntry={openEntry("form1601c", "1601-C")} />}
           {page === "quarterlytax" && <QuarterlyTaxPage data={data} setData={guardedSetData} postings={postings} onNavigate={setPage} />}
           {page === "ewtreturns" && <EwtReturnsPage data={data} setData={guardedSetData} postings={postings} onNavigate={setPage} />}
           {page === "incomeq" && <IncomeQuarterlyPage data={data} setData={guardedSetData} postings={postings} onNavigate={setPage} />}
@@ -12296,5 +12298,5 @@ export {
   normalizeTin, renderAlphalistSchedulePdf, computeEwtSchedule, ewtSourceRows, buildQapRows, computeVatSchedule,
   aggregateVatByYear, purchaseSlspiField, CommitOnBlurDate, computeEmployeeRow, EMP_STATUS_OPTIONS,
   SEP_REASON_OPTIONS, isVatCompany, ITR_LINES, ITR_NON_DEDUCTIBLE, atcKey, EWT_GROUPS, ComputedPreview, useOverlayClose,
-  computeAssetRow, buildPostings, suggestNextJvNo, addTemplateListsSheet, applyTemplateDropdowns,
+  computeAssetRow, buildPostings, suggestNextJvNo, addTemplateListsSheet, applyTemplateDropdowns, JournalVoucherModal,
 };
