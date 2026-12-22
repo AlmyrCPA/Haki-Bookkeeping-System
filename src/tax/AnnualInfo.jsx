@@ -21,9 +21,8 @@ import {
 import { compute1601c } from "./Form1601C";
 import { figuresOf, paidOnEarlierFilings, penaltiesOnEarlierFilings } from "./filed1601c";
 import { compLimits } from "./salary";
-import { compute1601eq, ewtByAtcForQuarter } from "./EwtReturns";
+import { compute1601eq, ewtByAtcForQuarter, remitted0619e } from "./EwtReturns";
 import { employeeDisplayName, formatEmployeeTin, isMweRecord, employedDuring } from "./EmployeesRecord";
-import { compute0619e } from "./EwtReturns";
 
 const PREREQ = [["tin", "TIN"], ["rdo", "RDO Code"], ["address", "Registered Address"], ["zipCode", "ZIP"], ["contactNumber", "Contact Number"], ["email", "Email Address"], ["withholdingCategory", "Category of Withholding Agent"], ["topWithholdingAgent", "Top Withholding Agent"]];
 const bgInfo = (i) => [["4", "TIN", i.tinText], ["5", "RDO Code", i.rdo], ["6", "Withholding Agent's Name", i.name], ["7", "Registered Address", i.address], ["7A", "ZIP Code", i.zip],
@@ -404,7 +403,7 @@ function eqRemittances(data, year) {
     if (!f) return { q, missing: true };
     const atcRows = ewtByAtcForQuarter(data, year, q);
     const m1i = (q - 1) * 3;
-    const net = (mi) => { const g = (data.form0619e || {})[monthKey(year, mi)]; return g ? compute0619e(g, round2(computeEwtSchedule(data, year).months[mi].totalEwt)).v.i16 : 0; };
+    const net = (mi) => remitted0619e(data, year, mi) || 0;
     const c = compute1601eq(f, atcRows, net(m1i), net(m1i + 1), 0);
     const p = firstPayment(f);
     return { q, filed: !!f.filed, date: p.date, bank: p.bank, ref: p.ref, taxes: c.v.i19, penalties: c.v.i30 };

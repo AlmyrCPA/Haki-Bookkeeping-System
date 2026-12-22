@@ -14,6 +14,11 @@ import {
   useWorksheetExport, WorksheetButtons, ExportStatus, YearSelect, Notice, ReconStrip, SubTabs, AttachmentChecklist,
   PAYMENT_ROWS, mdy,
 } from "./shared";
+import { ebir0619e, ebir1601eq } from "./ebirEwt";
+import { EbirModal } from "./EbirModal";
+
+const goTo = (id) => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
+const EbirButton = ({ onClick }) => <button className="io-btn accent" onClick={onClick}><FileText size={13} /> Download eBIRForms File</button>;
 
 export const due0619e = (year, monthIdx) => new Date(year, monthIdx + 1, 10);
 export const due1601eq = (year, q) => new Date(year, q * 3 + 1, 0); // last day of the month after the quarter
@@ -74,6 +79,7 @@ function ewtWriteThrough(setData, year, monthIdx, form, paid) {
 function Form0619E({ data, setData, onNavigate, year, setYear, onGoQuarter }) {
   const now = new Date();
   const [monthIdx, setMonthIdx] = useState(() => { const m = now.getMonth(); return m % 3 === 2 ? m - 1 : m; });
+  const [ebir, setEbir] = useState(false);
   const info0 = companyInfo(data);
   const rt = useReturn(data, setData, "form0619e", monthKey(year, monthIdx));
   const sched = useMemo(() => computeEwtSchedule(data, year), [data.purchases, data.disbursements, data.atc, data.ewtSchedule, year]);
@@ -91,7 +97,10 @@ function Form0619E({ data, setData, onNavigate, year, setYear, onGoQuarter }) {
     signature: signatureBlock(data), filename: `${info0.tin9 || "TIN"}_0619E_${String(monthIdx + 1).padStart(2, "0")}${year}_worksheet.pdf`,
   }));
   return (<>
-    <div className="io-toolbar" style={{ justifyContent: "flex-end", marginBottom: 8 }}><WorksheetButtons hook={exp} /></div>
+    <div className="io-toolbar" style={{ justifyContent: "flex-end", marginBottom: 8 }}>{!third && <EbirButton onClick={() => setEbir(true)} />}<WorksheetButtons hook={exp} /></div>
+    {ebir && <EbirModal formName="0619-E" version="0619E" period={`${MONTHS[monthIdx]} ${year}`} result={ebir0619e({ data, form, calc, year, monthIdx, anyTax: calc.t("anyTaxWithheld", info.defaultAny), due: mdy(due) })}
+      amended={calc.t("amended") === "Yes"} amendNo={calc.t("amendNo", 1)} onAmendNo={(v) => rt.setM("amendNo", v)} onClose={() => setEbir(false)}
+      onGo={(p) => { setEbir(false); p === "company" ? onNavigate(p) : setTimeout(() => goTo(p), 60); }} />}
     <ExportStatus status={exp.status} />
     <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={PREREQ} />
     <ReturnStatusBar rt={rt} dueDefault={third ? null : due} dueNote="10th of the following month · eFPS filers follow their own deadlines · verify"
@@ -103,9 +112,9 @@ function Form0619E({ data, setData, onNavigate, year, setYear, onGoQuarter }) {
       <Notice tone="info">{MONTHS[monthIdx]} is the third month of the quarter: it is paid with the 1601-EQ, so there is no 0619-E for it. <button className="tx-link" onClick={() => onGoQuarter(Math.floor(monthIdx / 3) + 1)}>Open the 1601-EQ</button></Notice>
     ) : (<>
       {calc.t("amended") === "Yes" && <Notice>Amended form: item 15 is the amount remitted on the original. Key in the original's figures.</Notice>}
-      <FormSection section={secs.header} calc={calc} rt={{ ...rt, form: { ...form, m: { anyTaxWithheld: info.defaultAny, ...(form.m || {}) } } }} />
+      <div id="ewt-header"><FormSection section={secs.header} calc={calc} rt={{ ...rt, form: { ...form, m: { anyTaxWithheld: info.defaultAny, ...(form.m || {}) } } }} /></div>
       <BackgroundBlock items={bg0619(info0)} onNavigate={onNavigate} />
-      <FormSection section={secs.part2} calc={calc} rt={rt} />
+      <div id="ewt-part2"><FormSection section={secs.part2} calc={calc} rt={rt} /></div>
       <PaymentDetails rt={rt} title="Part III – Details of Payment (items 19 to 22)" firstItem={19} amountDue={calc.v.i18} />
       <Declaration data={data} rt={rt} />
       <div className="rc-warn">Marking the 0619-E as filed writes item 16, the filing date and the payment details into the EWT Schedule's PAID columns for {MONTHS[monthIdx]}.</div>
@@ -130,6 +139,8 @@ export function ewtByAtcForQuarter(data, year, q) {
   return [...map.values()].map((g) => ({ ...g, base: round2(g.base), tax: round2(g.tax) })).sort((a, b) => a.atc.localeCompare(b.atc));
 }
 
+// Item numbers on screen follow eBIRForms. The keys from i24 on keep the older numbering (i24 = other payments,
+// i25 = item 24 ... i31 = item 30) because saved returns use them.
 export function compute1601eq(form, atcRows, m1, m2, prevOver) {
   const c = makeCalc(form);
   const none = c.t("anyTaxWithheld", "") === "No";
@@ -164,7 +175,7 @@ function sections1601eq(c, info, atcRows) {
       { no: "2", label: "Quarter", k: "_q", t: "ro", text: `${["1st", "2nd", "3rd", "4th"][info.q - 1]} Quarter` },
       { no: "3", label: "Amended Return?", k: "amended", t: "yesno", dflt: "No" },
       { no: "4", label: "Any Taxes Withheld?", k: "anyTaxWithheld", t: "select", opts: ["Yes", "No"], dflt: info.defaultAny },
-      { no: "5", label: "Number of Sheet/s Attached (confirm item number on your copy)", k: "sheetsAttached", t: "int", dflt: String(info.attachCount) },
+      { no: "5", label: "Number of Sheet/s Attached", k: "sheetsAttached", t: "int", dflt: String(0) },
       { no: "", label: "Tax relief under special law / treaty? (confirm whether in the header or Part I)", k: "taxRelief", t: "yesno", dflt: info.c.taxRelief || "No" },
     ]},
     atc: { title: "Part II – Computation of Tax (items 13 to 19)", cols: ["Tax Base (consolidated for the quarter)", "Tax Withheld (consolidated for the quarter)"], lines: [
@@ -174,43 +185,46 @@ function sections1601eq(c, info, atcRows) {
     ]},
     part2: { title: "Part II (continued) – Remittances", lines: [
       { heading: "Less: Remittances Made" },
-      { no: "20", label: "1st Month of the Quarter (net remittance, item 16 of the 0619-E)", k: "i20", t: "auto", src: info.m1src },
-      { no: "21", label: "2nd Month of the Quarter (net remittance, item 16 of the 0619-E)", k: "i21", t: "auto", src: info.m2src },
+      { no: "20", label: "1st Month of the Quarter (0619-E, item 14)", k: "i20", t: "auto", src: info.m1src },
+      { no: "21", label: "2nd Month of the Quarter (0619-E, item 14)", k: "i21", t: "auto", src: info.m2src },
       { no: "22", label: "Tax Remitted in Return Previously Filed, if this is an amended return", k: "i22", t: "man", dis: !amended },
       { no: "23", label: "Over-remittance from Previous Quarter of the same taxable year", k: "i23", t: "auto", src: "Previous quarter's 1601-EQ over-remittance marked “carried over”" },
-      { no: "24", label: "Other Payments Made (please attach proof of payment, BIR Form No. 0605)", k: "i24", t: "man" },
-      { no: "25", label: "Total Remittances Made (sum of items 20 to 24)", k: "i25", t: "calc", f: (r) => `${r("i20")}+${r("i21")}+${r("i22")}+${r("i23")}+${r("i24")}` },
-      { no: "26", label: "Tax Still Due / (Over-remittance) (item 19 less item 25)", k: "i26", t: "calc", due: true, f: (r) => `${r("i19")}-${r("i25")}` },
+      { no: "", label: "Other Payments Made (0605). Not a line on the eBIRForms 1601-EQ", k: "i24", t: "man", hide: !c.m("i24") },
+      { no: "24", label: "Total Remittances Made (sum of items 20 to 23)", k: "i25", t: "calc", f: (r) => `${r("i20")}+${r("i21")}+${r("i22")}+${r("i23")}+${r("i24")}` },
+      { no: "25", label: "Tax Still Due / (Over-remittance) (item 19 less item 24)", k: "i26", t: "calc", due: true, f: (r) => `${r("i19")}-${r("i25")}` },
       { heading: "Add: Penalties (manual)" },
-      { no: "27", label: "Surcharge", k: "i27", t: "man" },
-      { no: "28", label: "Interest", k: "i28", t: "man" },
-      { no: "29", label: "Compromise", k: "i29", t: "man" },
-      { no: "30", label: "Total Penalties (sum of items 27 to 29)", k: "i30", t: "calc", f: (r) => `${r("i27")}+${r("i28")}+${r("i29")}` },
-      { no: "31", label: "TOTAL AMOUNT STILL DUE / (Over-remittance) (sum of items 26 and 30)", k: "i31", t: "calc", strong: true, due: true, f: (r) => `${r("i26")}+${r("i30")}` },
-      { no: "", label: "If over-remittance, mark one (confirm wording on your copy)", k: "overpayChoice", t: "select", opts: OVERPAY_OPTS, hide: !(c.v.i31 < 0) },
+      { no: "26", label: "Surcharge", k: "i27", t: "man" },
+      { no: "27", label: "Interest", k: "i28", t: "man" },
+      { no: "28", label: "Compromise", k: "i29", t: "man" },
+      { no: "29", label: "Total Penalties (sum of items 26 to 28)", k: "i30", t: "calc", f: (r) => `${r("i27")}+${r("i28")}+${r("i29")}` },
+      { no: "30", label: "TOTAL AMOUNT STILL DUE / (Over-remittance) (sum of items 25 and 29)", k: "i31", t: "calc", strong: true, due: true, f: (r) => `${r("i26")}+${r("i30")}` },
+      { no: "", label: "If over-remittance, mark one", k: "overpayChoice", t: "select", opts: OVERPAY_OPTS, hide: !(c.v.i31 < 0) },
     ]},
   };
 }
 
-function net0619(data, year, monthIdx) {
+// Everything remitted for the month without penalties: on an amended 0619-E, the original payment (item 15) plus
+// the additional one (item 16). Null if no 0619-E is saved.
+export function remitted0619e(data, year, monthIdx) {
   const f = (data.form0619e || {})[monthKey(year, monthIdx)];
   if (!f) return null;
   const sched = computeEwtSchedule(data, year);
-  return compute0619e(f, round2(sched.months[monthIdx].totalEwt)).v.i16;
+  return compute0619e(f, round2(sched.months[monthIdx].totalEwt)).v.i14;
 }
 
-const ATTACH_1601EQ = [["qap", "QAP acknowledgment (\"Validation Successful\") or filed QAP attached", "qap"], ["form0605", "BIR Form 0605 (proof of other payments, if item 24 is used)"]];
+const ATTACH_1601EQ = [["qap", "QAP acknowledgment (\"Validation Successful\") or filed QAP attached", "qap"], ["form0605", "BIR Form 0605 (proof of other payments, if any)"]];
 
 function Form1601EQ({ data, setData, postings, onNavigate, year, setYear, q, setQ }) {
+  const [ebir, setEbir] = useState(false);
   const info0 = companyInfo(data);
   const m1i = (q - 1) * 3, m2i = m1i + 1, m3i = m1i + 2;
-  const m1 = net0619(data, year, m1i), m2 = net0619(data, year, m2i);
+  const m1 = remitted0619e(data, year, m1i), m2 = remitted0619e(data, year, m2i);
   const prevForm = q > 1 ? (data.form1601eq || {})[quarterKey(year, q - 1)] : null;
   const atcRows = useMemo(() => ewtByAtcForQuarter(data, year, q), [data.purchases, data.disbursements, data.atc, year, q]);
   let prevOver = 0;
   if (prevForm && ((prevForm.m || {}).overpayChoice || "") === OVERPAY_OPTS[2]) {
     const prevAtc = ewtByAtcForQuarter(data, year, q - 1);
-    const pm1 = net0619(data, year, m1i - 3), pm2 = net0619(data, year, m2i - 3);
+    const pm1 = remitted0619e(data, year, m1i - 3), pm2 = remitted0619e(data, year, m2i - 3);
     const pc = compute1601eq(prevForm, prevAtc, pm1 || 0, pm2 || 0, 0);
     if (pc.v.i31 < 0) prevOver = round2(-pc.v.i31);
   }
@@ -218,10 +232,9 @@ function Form1601EQ({ data, setData, postings, onNavigate, year, setYear, q, set
   const form = rt.form;
   const calc = useMemo(() => compute1601eq(form, atcRows, m1 || 0, m2 || 0, prevOver), [form, atcRows, m1, m2, prevOver]);
   const info = {
-    year, q, c: data.company || {}, defaultAny: atcRows.length ? "Yes" : "No",
-    attachCount: ATTACH_1601EQ.filter(([k]) => (form.attach || {})[k]).length,
-    m1src: m1 === null ? `No 0619-E saved for ${MONTHS[m1i]}: type the amount remitted` : `0619-E for ${MONTHS[m1i]}, item 16`,
-    m2src: m2 === null ? `No 0619-E saved for ${MONTHS[m2i]}: type the amount remitted` : `0619-E for ${MONTHS[m2i]}, item 16`,
+    year, q, c: data.company || {}, defaultAny: calc.v.i19 > 0 ? "Yes" : "No",
+    m1src: m1 === null ? `No 0619-E saved for ${MONTHS[m1i]}: type the amount remitted` : `0619-E for ${MONTHS[m1i]}, item 14`,
+    m2src: m2 === null ? `No 0619-E saved for ${MONTHS[m2i]}: type the amount remitted` : `0619-E for ${MONTHS[m2i]}, item 14`,
   };
   const secs = sections1601eq(calc, info, atcRows);
   const snap = form.snapshot0619 || {};
@@ -243,13 +256,18 @@ function Form1601EQ({ data, setData, postings, onNavigate, year, setYear, q, set
         foot: ["19", "Total Taxes Withheld for the Quarter", "", "", calc.v.i19], numCols: [2, 4] },
       sectionBlock(secs.part2, calc, form),
       { type: "table", title: "Monthly remittances", head: ["Month", "Source", "Amount"], body: [
-        [MONTHS[m1i], m1 === null ? "manual" : "0619-E item 16", calc.v.i20], [MONTHS[m2i], m2 === null ? "manual" : "0619-E item 16", calc.v.i21], [MONTHS[m3i], "paid with this 1601-EQ (item 31)", Math.max(0, calc.v.i31)]], numCols: [2] },
-      paymentBlock(form, "Part III – Details of Payment (items 32 to 35)"),
+        [MONTHS[m1i], m1 === null ? "manual" : "0619-E item 14", calc.v.i20], [MONTHS[m2i], m2 === null ? "manual" : "0619-E item 14", calc.v.i21], [MONTHS[m3i], "paid with this 1601-EQ (item 30)", Math.max(0, calc.v.i31)]], numCols: [2] },
+      paymentBlock(form, "Part III – Details of Payment (items 31 to 34)"),
     ], signature: signatureBlock(data), filename: `${info0.tin9 || "TIN"}_1601EQ_Q${q}${year}_worksheet.pdf`,
   }));
 
   return (<>
-    <div className="io-toolbar" style={{ justifyContent: "flex-end", marginBottom: 8 }}><WorksheetButtons hook={exp} /></div>
+    <div className="io-toolbar" style={{ justifyContent: "flex-end", marginBottom: 8 }}><EbirButton onClick={() => setEbir(true)} /><WorksheetButtons hook={exp} /></div>
+    {ebir && <EbirModal formName="1601-EQ" version="1601EQ" period={`${["1st", "2nd", "3rd", "4th"][q - 1]} quarter ${year}`}
+      result={ebir1601eq({ data, calc, year, q, atcRows, gl, anyTax: calc.t("anyTaxWithheld", info.defaultAny),
+        missing: [[m1, m1i, "i20", 20], [m2, m2i, "i21", 21]].filter(([m, , k]) => m === null && !calc.overridden(k)).map(([, mi, k, no]) => ({ month: MONTHS[mi], no, amount: calc.v[k] })) })}
+      amended={calc.t("amended") === "Yes"} amendNo={calc.t("amendNo", 1)} onAmendNo={(v) => rt.setM("amendNo", v)} onClose={() => setEbir(false)}
+      onGo={(p) => { setEbir(false); p === "company" || p === "atc" ? onNavigate(p) : setTimeout(() => goTo(p), 60); }} />}
     <ExportStatus status={exp.status} />
     <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={PREREQ} />
     <ReturnStatusBar rt={rt} dueDefault={due1601eq(year, q)} dueNote="last day of the month after the quarter · verify"
@@ -259,12 +277,12 @@ function Form1601EQ({ data, setData, postings, onNavigate, year, setYear, q, set
     </ReturnStatusBar>
     {changed && <Notice>A 0619-E for this quarter changed since this 1601-EQ was prepared (items 20 / 21 now read {fmtPlain(m1 || 0)} and {fmtPlain(m2 || 0)}; were {fmtPlain(snap.m1 || 0)} and {fmtPlain(snap.m2 || 0)}). Typed overrides are kept. <button className="tx-link" onClick={() => rt.patch({ snapshot0619: { m1, m2 } })}>Acknowledge</button></Notice>}
     {calc.t("amended") === "Yes" && <Notice>Amended return: item 22 is unlocked. Key in the figures of the original filing.</Notice>}
-    {atcRows.length > 6 && <Notice>{atcRows.length} ATCs have activity this quarter. The paper form has six lines (items 13 to 18); all of them are shown and totalled here. Encode the extra lines as the eBIRForms package allows.</Notice>}
-    <FormSection section={secs.header} calc={calc} rt={{ ...rt, form: { ...form, m: { anyTaxWithheld: info.defaultAny, sheetsAttached: String(info.attachCount), ...(form.m || {}) } } }} />
+    {atcRows.length > 6 && <Notice>{atcRows.length} ATCs have activity this quarter. The paper form has six lines (items 13 to 18); all of them are shown and totalled here. The eBIRForms file includes them all.</Notice>}
+    <div id="ewt-header"><FormSection section={secs.header} calc={calc} rt={{ ...rt, form: { ...form, m: { anyTaxWithheld: info.defaultAny, sheetsAttached: "0", ...(form.m || {}) } } }} /></div>
     <BackgroundBlock items={bg1601eq(info0)} onNavigate={onNavigate} />
-    <FormSection section={secs.atc} calc={calc} rt={rt} />
-    <FormSection section={secs.part2} calc={calc} rt={rt} />
-    <PaymentDetails rt={rt} title="Part III – Details of Payment (items 32 to 35)" firstItem={32} amountDue={calc.v.i31} />
+    <div id="ewt-atc"><FormSection section={secs.atc} calc={calc} rt={rt} /></div>
+    <div id="ewt-part2"><FormSection section={secs.part2} calc={calc} rt={rt} /></div>
+    <PaymentDetails rt={rt} title="Part III – Details of Payment (items 31 to 34)" firstItem={31} amountDue={calc.v.i31} />
     <AttachmentChecklist rt={rt} items={ATTACH_1601EQ} onOpen={(k) => onNavigate && onNavigate(k)} />
     <ReconStrip title="EWT check" colA="1601-EQ item 19" colB="Source" items={[
       { label: "vs EWT Schedule, quarter total", a: calc.v.i19, b: round2(sched.quarters[q - 1].totalEwt) },
@@ -272,7 +290,7 @@ function Form1601EQ({ data, setData, postings, onNavigate, year, setYear, q, set
       { label: "vs GL 2300 Withholding Taxes Expanded (credits in the quarter)", a: calc.v.i19, b: gl },
     ]} causes="ATCs missing an EWT Group; ATC-tagged rows with a bad date; manual General Journal credits to 2300; or an override of an ATC row." />
     <Declaration data={data} rt={rt} />
-    <div className="rc-warn">Marking the 1601-EQ as filed writes the amount paid with it (item 31, if positive) into the EWT Schedule's PAID column for {MONTHS[m3i]}.</div>
+    <div className="rc-warn">Marking the 1601-EQ as filed writes the amount paid with it (item 30, if positive) into the EWT Schedule's PAID column for {MONTHS[m3i]}.</div>
   </>);
 }
 
@@ -284,7 +302,7 @@ export function EwtReturnsPage({ data, setData, postings, onNavigate }) {
   return (
     <div>
       <TaxStyle />
-      <SectionHeader icon={FileText} title="0619-E / 1601-EQ" subtitle="Expanded withholding tax remittances. Auto-filled from the EWT Schedule; encoding worksheets for eBIRForms / eFPS (no .dat). The QAP is the 1601-EQ attachment." />
+      <SectionHeader icon={FileText} title="0619-E / 1601-EQ" subtitle="Expanded withholding tax remittances. Auto-filled from the EWT Schedule; download a draft for eBIRForms, or a worksheet for eFPS. The QAP is the 1601-EQ attachment." />
       <SubTabs tabs={[["0619e", "0619-E (Monthly)"], ["1601eq", "1601-EQ (Quarterly)"]]} value={tab} onChange={setTab} />
       {tab === "0619e"
         ? <Form0619E data={data} setData={setData} onNavigate={onNavigate} year={year} setYear={setYear} onGoQuarter={(qq) => { setQ(qq); setTab("1601eq"); }} />

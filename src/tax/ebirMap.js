@@ -54,6 +54,7 @@ export function ebirDraft(args, today = new Date()) {
   if (r.category === "government") warnings.push("The file carries ATC WW010. Check item 5 in eBIRForms for a government agency.");
   if (!r.email) warnings.push("There is no email address in Company Details. eBIRForms needs one in the client's profile.");
   if (calc.v.i36 < 0) warnings.push("Item 36 is an over-remittance.");
-  return { errors: [], warnings, draft };
+  const rows = [[14, "Total amount of compensation"], [21, "Total non-taxable compensation"], [25, "Total taxes withheld"], [26, "Adjustment from previous months"], [36, "Total amount still due/(over-remittance)"]].map(([n, label]) => [n, label, draft.totals[n] / 100]);
+  return { errors: [], warnings, draft: { ...draft, rows } };
 }
 const year12 = (r) => r.year * 12 + r.month;
