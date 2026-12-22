@@ -2,14 +2,14 @@
 // so the three always carry the same accounts, amounts and order.
 import { round2 } from "../BookkeepingApp";
 
-// Row: { key, kind, label, amounts: [one per period], effect: 1 | -1, indent?, code?, inventory?, calc? }
+// Row: { key, kind, label, amounts: [one per period], effect: 1 | -1, indent?, code?, inventory?, calc?, unposted? }
 //   kind   "head" (expandable) | "line" | "note" | "section" | "total" | "grand" | "final"
 //   effect 1 when a higher amount raises net income, -1 when it lowers it
 //   calc   [[rowKey, sign]] — how a subtotal is built from other rows (the Excel formulas)
 export function buildRows(stmts, { hideZero = true, expanded = {} } = {}) {
   const rows = [];
   const pick = (k) => stmts.map((s) => s[k]);
-  const accounts = stmts[0].accounts;
+  const accounts = stmts[0].accounts.filter((a) => !stmts[0].inventory.codes.cost.has(a.code));
   const lines = (section, effect, indent) => accounts.filter((a) => a.section === section)
     .map((a) => ({ key: "a:" + a.code, kind: "line", label: (a.contra || a.code === "5003" ? "Less: " : "") + a.name, code: a.code, amounts: stmts.map((s) => s.amounts[a.code] || 0), effect, indent, parent: section }))
     .filter((r) => !hideZero || r.amounts.some((v) => v !== 0));
@@ -22,7 +22,8 @@ export function buildRows(stmts, { hideZero = true, expanded = {} } = {}) {
   const cogsLines = [
     { key: "inv:beg", kind: "line", label: "Beginning Inventory", inventory: "beg", amounts: stmts.map((s) => s.inventory.beg), effect: -1, indent: true, parent: "cogs" },
     ...lines("cogs", -1, true),
-    { key: "inv:end", kind: "line", label: "Less: Ending Inventory", inventory: "end", amounts: stmts.map((s) => -s.inventory.end || 0), effect: -1, indent: true, parent: "cogs" },
+    ...(stmts.some((s) => s.inventory.other) ? [{ key: "inv:other", kind: "line", label: "Inventory Recorded by Other Entries", inventory: "other", amounts: stmts.map((s) => s.inventory.other), effect: -1, indent: true, parent: "cogs" }] : []),
+    { key: "inv:end", kind: "line", label: "Less: Ending Inventory", inventory: "end", unposted: stmts.some((s) => s.inventory.unposted), amounts: stmts.map((s) => -s.inventory.end || 0), effect: -1, indent: true, parent: "cogs" },
   ];
   rows.push({ key: "cogs", kind: "head", label: "Cost of Goods Sold", amounts: pick("cogs"), effect: -1, expands: "cogs", calc: sum(cogsLines) });
   if (expanded.cogs) rows.push(...cogsLines);

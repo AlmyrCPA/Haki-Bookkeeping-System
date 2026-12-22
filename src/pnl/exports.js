@@ -8,6 +8,8 @@ import { dmy, isoDate } from "./periods";
 const XL_PCT = "0.00%;(0.00%);0.00%";
 const DASH = "—";
 
+const rowLabel = (r) => r.label + (r.unposted ? " (not posted)" : "");
+
 function colTitle(col, view, peso) {
   if (col.type === "pct") return "% of Sales";
   if (col.type === "change") return `Change (${peso})`;
@@ -55,7 +57,7 @@ export async function buildStatementWorkbook({ data, postings, view, stmts, rows
   rows.forEach((r) => {
     const n = rowNo[r.key];
     const row = ws.getRow(n);
-    row.getCell(1).value = r.label;
+    row.getCell(1).value = rowLabel(r);
     row.getCell(1).alignment = { indent: r.indent ? 2 : r.kind === "line" || r.kind === "note" ? 1 : 0 };
     const bold = ["head", "section", "total", "grand", "final"].includes(r.kind);
     view.columns.forEach((c, i) => {
@@ -166,7 +168,7 @@ export function renderStatementPdf(jsPDFCtor, { data, view, stmts, rows }) {
     const extra = Math.min(8, spare / cols.length);
     doc.autoTable({
       head: [["Account", ...cols.map((c) => pdfText(colTitle(c, view, "PHP")))]],
-      body: rows.map((r) => [pdfText(r.label), ...cols.map((c) => text(r, c))]),
+      body: rows.map((r) => [pdfText(rowLabel(r)), ...cols.map((c) => text(r, c))]),
       startY: y, margin: { left: margin, right: margin, top: 14, bottom: 16 }, showHead: "everyPage", theme: "plain", rowPageBreak: "avoid",
       styles: { font: "helvetica", fontSize: font, cellPadding: { top: vpad, bottom: vpad, left: pad, right: pad }, textColor: 0, lineColor: 0, valign: "middle" },
       headStyles: { fontStyle: "bold", halign: "right", valign: "bottom", lineWidth: { bottom: 0.3 } },

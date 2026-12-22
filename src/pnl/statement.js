@@ -1,6 +1,7 @@
 // The one Income Statement computation. Every column on the page, both exports, the drill-down and the
 // income tax returns call computeStatement() with a date range — there is no second formula.
-import { num, round2, parseAppDate } from "../BookkeepingApp";
+import { round2, parseAppDate } from "../BookkeepingApp";
+import { resolveInventory } from "./inventory";
 
 /* ============================== ACCOUNT CLASSES ============================== */
 
@@ -62,7 +63,7 @@ export function timedPostings(postings) {
 /* ============================== THE COMPUTATION ============================== */
 
 // Year-end closing entries are left out; otherwise a closed year would show zero income.
-// typed: { beg, end } — the inventory amounts entered on the page for this range.
+// typed: { beg, end } — the inventory amounts entered on the page for this range; posted inventory replaces them.
 export function computeStatement(data, postings, start, end, typed = {}) {
   const s = start.getTime(), e = end.getTime();
   const net = new Map(); // code -> debit less credit
@@ -74,18 +75,18 @@ export function computeStatement(data, postings, start, end, typed = {}) {
   });
 
   const accounts = statementAccounts(data.coa);
+  const inventory = resolveInventory(data, postings || [], start, end, typed);
   const amounts = {}; // code -> amount in statement sign (income: credit less debit; cost and expense: debit less credit)
   const sums = { sales: 0, cogs: 0, cos: 0, opex: 0, otherIncome: 0, otherExpense: 0, tax: 0 };
   accounts.forEach((a) => {
     const d = net.get(a.code) || 0;
     const amt = round2(a.section === "sales" || a.section === "otherIncome" ? -d : d) || 0;
     amounts[a.code] = amt;
-    sums[a.section] += amt;
+    if (!inventory.codes.cost.has(a.code)) sums[a.section] += amt; // those are shown as beginning / ending inventory
   });
 
-  const inventory = { beg: num(typed.beg), end: num(typed.end) };
   const netSales = round2(sums.sales);
-  const cogs = round2(sums.cogs + inventory.beg - inventory.end);
+  const cogs = round2(sums.cogs + inventory.beg - inventory.end + inventory.other);
   const cos = round2(sums.cos);
   const grossProfit = round2(netSales - cogs - cos);
   const opex = round2(sums.opex);

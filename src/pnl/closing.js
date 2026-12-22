@@ -6,6 +6,7 @@ const PL_TYPES = ["Revenue", "Cost of Sales", "Expense"];
 const isSummary = (a) => /income (and expenses? )?summary/i.test((a && a.name) || "");
 
 export function isClosingEntry(jv, coaMap) {
+  if (jv.inventoryPosting) return false; // it belongs in the statement
   if (typeof jv.closingEntry === "boolean") return jv.closingEntry;
   if (!/\bclos(e|ed|ing)\b/i.test(jv.particulars || "")) return false;
   const accts = (jv.lines || []).map((l) => coaMap[l.account]).filter(Boolean);

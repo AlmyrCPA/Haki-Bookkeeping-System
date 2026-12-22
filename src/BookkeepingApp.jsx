@@ -25,6 +25,7 @@ import { IncomeAnnualPage } from "./tax/IncomeAnnual";
 import { AnnualInfoPage, downloadEmployeeAlphalistPdf } from "./tax/AnnualInfo";
 import { IncomeStatementPage } from "./pnl/IncomeStatementPage";
 import { isClosingEntry } from "./pnl/closing";
+import { inventoryMismatches, laterInventoryEntry } from "./pnl/inventory";
 
 /* ============================== CONSTANTS ============================== */
 
@@ -2710,7 +2711,7 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "purchases" && <PurchasesPage data={data} setData={guardedSetData} onNavigate={setPage} focusId={focusId} />}
           {page === "disbursements" && <DisbursementsPage data={data} setData={guardedSetData} onNavigate={setPage} focusId={focusId} />}
           {page === "receipts" && <ReceiptsPage data={data} setData={guardedSetData} focusId={focusId} />}
-          {page === "generaljournal" && <GeneralJournalPage data={data} setData={guardedSetData} onNavigate={setPage} focusId={focusId} />}
+          {page === "generaljournal" && <GeneralJournalPage data={data} setData={guardedSetData} postings={postings} onNavigate={setPage} focusId={focusId} />}
           {page === "pettycash" && <PettyCashPage data={data} setData={guardedSetData} />}
           {page === "fixedassets" && <FixedAssetLedgerPage data={data} setData={guardedSetData} />}
           {page === "generalledger" && <GeneralLedgerDetailPage data={data} postings={postings} coaMap={coaMap} />}
@@ -3400,7 +3401,7 @@ function ConfirmModal({ title, message, confirmLabel, danger, onCancel, onConfir
 }
 
 // lockDates: the entry's dates (new and, when editing, original) — submit is disabled if any falls in the lock period.
-export function EntryModalShell({ title, onCancel, onSubmit, submitLabel, children, lockDates }) {
+export function EntryModalShell({ title, onCancel, onSubmit, submitLabel, submitDisabled, children, lockDates }) {
   const overlay = useOverlayClose(onCancel);
   const lock = React.useContext(LockPeriodContext);
   const locked = (lockDates || []).some((d) => isDateLocked(d, lock));
@@ -3415,7 +3416,7 @@ export function EntryModalShell({ title, onCancel, onSubmit, submitLabel, childr
         {locked && <LockedPeriodNotice dates={lockDates} />}
         <div className="modal-foot">
           <button className="btn-outline" onClick={onCancel}>Cancel</button>
-          <button className="primary-btn" onClick={onSubmit} disabled={locked}>{submitLabel || "Add"}</button>
+          <button className="primary-btn" onClick={onSubmit} disabled={locked || submitDisabled}>{submitLabel || "Add"}</button>
         </div>
       </div>
     </div>
@@ -3872,7 +3873,7 @@ function JournalVoucherModal({ data, onCancel, onSubmit, nextJvNo, initial, titl
   const creditSum = round2(lines.reduce((a, l) => a + num(l.credit), 0));
   const balanced = debitSum === creditSum && debitSum > 0;
   const [closingChoice, setClosingChoice] = useState(initial?.closingEntry); // undefined until someone decides
-  const closing = isClosingEntry({ closingEntry: closingChoice, particulars, lines }, Object.fromEntries(data.coa.map((a) => [a.code, a])));
+  const closing = isClosingEntry({ closingEntry: closingChoice, particulars, lines, inventoryPosting: initial?.inventoryPosting }, Object.fromEntries(data.coa.map((a) => [a.code, a])));
   return (
     <EntryModalShell title={title || "Add Journal Voucher"} submitLabel={submitLabel || "Add voucher"} onCancel={onCancel} lockDates={[date, initial && initial.id && initial.date]}
       onSubmit={() => onSubmit({ id: uid(), jvNo, date, particulars, lines: lines.map((l) => ({ id: uid(), account: l.account, debit: num(l.debit), credit: num(l.credit) })), ...(closingChoice === undefined ? {} : { closingEntry: closingChoice }) })}>
@@ -3895,7 +3896,10 @@ function JournalVoucherModal({ data, onCancel, onSubmit, nextJvNo, initial, titl
         </table>
         <AddRowBtn onClick={addLine}>Add line</AddRowBtn>
       </div>
-      <label className="qf-check"><input type="checkbox" checked={closing} onChange={(e) => setClosingChoice(e.target.checked)} /> Year-end closing entry (left out of the Income Statement)</label>
+      {initial?.inventoryPosting && laterInventoryEntry(data, initial) && (
+        <div className="lock-notice" style={{ gridColumn: "1 / -1", margin: 0 }}><AlertTriangle size={14} /> A later inventory entry exists ({laterInventoryEntry(data, initial).jvNo}, {laterInventoryEntry(data, initial).date}). If you change this balance, correct that entry's beginning inventory line too.</div>
+      )}
+      {!initial?.inventoryPosting && <label className="qf-check"><input type="checkbox" checked={closing} onChange={(e) => setClosingChoice(e.target.checked)} /> Year-end closing entry (left out of the Income Statement)</label>}
       <ComputedPreview items={[["Debit total", fmt(debitSum)], ["Credit total", fmt(creditSum)], ["Status", debitSum === 0 && creditSum === 0 ? "Empty" : balanced ? "Balanced ✓" : "Out of balance ⚠"]]} />
     </EntryModalShell>
   );
@@ -5182,7 +5186,7 @@ function ReceiptsPage({ data, setData, focusId }) {
 
 /* ============================== GENERAL JOURNAL ============================== */
 
-function GeneralJournalPage({ data, setData, onNavigate, focusId }) {
+function GeneralJournalPage({ data, setData, postings, onNavigate, focusId }) {
   const acctOptions = data.coa.map((a) => ({ value: a.code, label: `${a.code} · ${a.name}` }));
   const coaByCode = useMemo(() => Object.fromEntries(data.coa.map((a) => [a.code, a])), [data.coa]);
   const importHook = useJournalImport("generaljournal", data, ({ newVouchers }) => setData((d) => ({ ...d, generalJournal: [...d.generalJournal, ...newVouchers] })));
@@ -5193,6 +5197,7 @@ function GeneralJournalPage({ data, setData, onNavigate, focusId }) {
   const [copySource, setCopySource] = useState(null);
   const [editJv, setEditJv] = useState(null);
   const sel = useRowSelection();
+  const invMismatch = useMemo(() => inventoryMismatches(data, postings), [data, postings]);
 
   const updateJv = (id, patch) => setData((d) => ({ ...d, generalJournal: d.generalJournal.map((jv) => jv.id === id ? { ...jv, ...patch } : jv) }));
   const updateLine = (jvId, lineId, patch) => setData((d) => ({
@@ -5301,6 +5306,10 @@ function GeneralJournalPage({ data, setData, onNavigate, focusId }) {
                 <div className="table-toolbar">
                   <AddRowBtn onClick={() => addLine(jv.id)}>Add line</AddRowBtn>
                 </div>
+                )}
+                {jv.inventoryPosting && <div className="table-toolbar"><span className="td-tag system">Ending inventory, posted from the Income Statement</span></div>}
+                {invMismatch.has(jv.id) && (
+                  <div className="lock-notice jv-warn"><AlertTriangle size={14} /> The beginning inventory line is {fmt(invMismatch.get(jv.id).actual)}, but the inventory balance before this entry is {fmt(invMismatch.get(jv.id).expected)}. Correct both beginning inventory lines.</div>
                 )}
                 <table className="ledger-table">
                   <thead><tr><th style={{minWidth:220}}>Account</th><th className="num-head" style={{minWidth:120}}>Debit</th><th className="num-head" style={{minWidth:120}}>Credit</th><th style={{width:36}}></th></tr></thead>
@@ -12092,6 +12101,7 @@ function Style() {
 
       /* JV cards */
       .jv-card { background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 16px; }
+      .lock-notice.jv-warn { margin: 6px 0; }
       .jv-head { display: grid; grid-template-columns: 20px 110px 130px 1fr auto auto; gap: 8px; align-items: center; margin-bottom: 8px; }
       .jv-status { font-size: 11px; padding: 4px 9px; border-radius: 20px; background: var(--danger-bg); color: var(--danger-text); font-weight: 600; white-space: nowrap; }
       .jv-status.ok { background: var(--accent-soft); color: var(--accent); }
@@ -12233,5 +12243,5 @@ export {
   normalizeTin, renderAlphalistSchedulePdf, computeEwtSchedule, ewtSourceRows, buildQapRows, computeVatSchedule,
   aggregateVatByYear, purchaseSlspiField, CommitOnBlurDate, computeEmployeeRow, EMP_STATUS_OPTIONS,
   SEP_REASON_OPTIONS, isVatCompany, ITR_LINES, ITR_NON_DEDUCTIBLE, atcKey, EWT_GROUPS, ComputedPreview, useOverlayClose,
-  computeAssetRow, buildPostings,
+  computeAssetRow, buildPostings, suggestNextJvNo,
 };
