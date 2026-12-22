@@ -8,7 +8,8 @@ import {
   ImportExportBar, ImportStatus, useJournalImport, ExportBar, ExportStatus, useJournalExport, EMP_STATUS_OPTIONS,
   SEP_REASON_OPTIONS, normalizeTin, parseAppDate, toMDY, uid, num, round2, pad2,
 } from "../BookkeepingApp";
-import { TaxStyle } from "./shared";
+import { TaxStyle, SubTabs } from "./shared";
+import { MonthlySalariesTab } from "./MonthlySalaries";
 
 export const EMPLOYEE_RECORD_DEFAULTS = {
   empNo: "", tin: "", lastName: "", firstName: "", middleName: "", suffix: "", dob: "", nationality: "Filipino",
@@ -239,6 +240,20 @@ function planAlphalistLink(data) {
 }
 
 export function EmployeesRecordPage({ data, setData }) {
+  const [tab, setTab] = useState("list");
+  return (
+    <div>
+      <TaxStyle />
+      <SubTabs tabs={[["list", "Employees"], ["pay", "Monthly salaries"]]} value={tab} onChange={setTab} />
+      {tab === "list" ? <EmployeeList data={data} setData={setData} /> : (<>
+        <SectionHeader icon={UserRound} title="Monthly Salaries" subtitle="Each employee's pay, contributions and tax withheld for the month. The 1601-C and 1604-C read these records. Nothing here posts to the books." />
+        <MonthlySalariesTab data={data} setData={setData} />
+      </>)}
+    </div>
+  );
+}
+
+function EmployeeList({ data, setData }) {
   const records = data.employeeRecords || [];
   const [search, setSearch] = useState("");
   const [showInactive, setShowInactive] = useState(true);
@@ -295,7 +310,6 @@ export function EmployeesRecordPage({ data, setData }) {
 
   return (
     <div>
-      <TaxStyle />
       <SectionHeader icon={UserRound} title="Employees Record" subtitle="Master list of employees. The 1601-C, the Alphalist of Employees (2316) and the 1604-C alphalist read names, TINs, MWE status, employment dates and previous-employer details from here."
         right={<div className="header-actions"><ImportExportBar journalKey="employeerecords" data={data} importHook={importHook} /><ExportBar exportHook={exportHook} /></div>} />
       <ImportStatus status={importHook.status} />

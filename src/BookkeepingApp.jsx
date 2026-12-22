@@ -26,6 +26,7 @@ import { AnnualInfoPage, downloadEmployeeAlphalistPdf } from "./tax/AnnualInfo";
 import { IncomeStatementPage } from "./pnl/IncomeStatementPage";
 import { isClosingEntry } from "./pnl/closing";
 import { recordJournalEdits, EditNote } from "./journalEdits";
+import { annualFromMonths } from "./tax/salary";
 import { inventoryMismatches, laterInventoryEntry } from "./pnl/inventory";
 
 /* ============================== CONSTANTS ============================== */
@@ -57,6 +58,7 @@ function getAvailableYears(data) {
     collect(data.disbursements, "date");
     collect(data.receipts, "date");
     collect(data.generalJournal, "date");
+    Object.keys(data.form1601c || {}).forEach((k) => { const y = Number(k.slice(0, 4)); if (y) years.add(y); });
     collect(data.pettyCash, "date");
     collect(data.importation, "date");
   }
@@ -10674,6 +10676,28 @@ function EmployeeEntryModal({ data, initial, onCancel, onSubmit }) {
   );
 }
 
+// Alphalist rows whose saved annual figures differ from the sum of the year's monthly salaries. The saved
+// figures stay until the user takes the monthly total for a row.
+function AnnualVsMonthsNotice({ data, rows, year, onUse }) {
+  const diffs = rows.map((r) => ({ r, m: r.employeeId ? annualFromMonths(data, year, r.employeeId) : null }))
+    .filter(({ r, m }) => m && [[r.pGross, m.gross], [r.pTotalNonTax, m.nonTax], [r.taxWithheldPresent, m.tax]].some(([a, b]) => Math.abs(num(a) - b) >= 0.005));
+  if (!diffs.length) return null;
+  return (
+    <div className="callout"><Info size={16} /><div style={{ width: "100%" }}>
+      <div className="callout-title">Annual figures differ from the monthly salaries</div>
+      <div className="callout-body">Your saved annual figures are unchanged. Use the monthly total only where it is the right one.</div>
+      <div className="table-scroll"><table className="ledger-table">
+        <thead><tr><th>Employee</th><th>Months</th><th className="num-head">Gross: annual</th><th className="num-head">Monthly total</th><th className="num-head">Non-taxable: annual</th><th className="num-head">Monthly total</th><th className="num-head">Tax withheld: annual</th><th className="num-head">Monthly total</th><th></th></tr></thead>
+        <tbody>{diffs.map(({ r, m }) => <tr key={r.id}><td>{r.lastName}, {r.firstName}</td><td>{m.months}</td>
+          {[r.pGross, m.gross, r.pTotalNonTax, m.nonTax, r.taxWithheldPresent, m.tax].map((x, i) => <td key={i} className="num">{fmtPlain(num(x))}</td>)}
+          <td>{r.isMWE !== "Y" && num(m.fields.mweBasicPay) + num(m.fields.mweHolidayPay) + num(m.fields.mweOvertimePay) + num(m.fields.mweNightDiff) > 0
+            ? "The months have minimum wage pay. Mark this row as MWE first."
+            : <button className="io-btn" onClick={() => onUse(r.id, m.fields)}>Use monthly total</button>}</td></tr>)}</tbody>
+      </table></div>
+    </div></div>
+  );
+}
+
 function AlphalistEmployeesPage({ data, setData }) {
   const [year, setYear] = useState(new Date().getFullYear());
   const importHook = useJournalImport("employees", data, ({ newRows }) => setData((d) => ({ ...d, employees: [...(d.employees || []), ...newRows] })));
@@ -10737,6 +10761,7 @@ function AlphalistEmployeesPage({ data, setData }) {
       <ImportStatus status={importHook.status} />
       <ExportStatus status={exportHook.status} />
       <ReliefCompanyWarning filingDetails={filingDetails} needAddr />
+      <AnnualVsMonthsNotice data={data} rows={allRows.filter((r) => Number(r.year) === year)} year={year} onUse={update} />
       {sel.selected.size > 0 && (
         <SelectionBar count={sel.selected.size} onClear={sel.clear}>
           <button className="io-btn danger" onClick={onDeleteSelected}><Trash2 size={13} /> Delete selected</button>
@@ -12271,5 +12296,5 @@ export {
   normalizeTin, renderAlphalistSchedulePdf, computeEwtSchedule, ewtSourceRows, buildQapRows, computeVatSchedule,
   aggregateVatByYear, purchaseSlspiField, CommitOnBlurDate, computeEmployeeRow, EMP_STATUS_OPTIONS,
   SEP_REASON_OPTIONS, isVatCompany, ITR_LINES, ITR_NON_DEDUCTIBLE, atcKey, EWT_GROUPS, ComputedPreview, useOverlayClose,
-  computeAssetRow, buildPostings, suggestNextJvNo,
+  computeAssetRow, buildPostings, suggestNextJvNo, addTemplateListsSheet, applyTemplateDropdowns,
 };

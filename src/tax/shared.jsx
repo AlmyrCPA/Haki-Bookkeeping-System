@@ -41,8 +41,6 @@ export function graduatedTax(income, year) {
   }
   return 0;
 }
-export const BENEFITS_CEILING = 90000;      // 13th month pay and other benefits exempt up to this amount
-export const EXEMPT_COMP_THRESHOLD = 250000; // annual compensation exempt for those with no other income
 export const EIGHT_PCT_LIMIT = 3000000;      // gross sales / receipts cap for the 8% option
 export const TIN_BRANCH_DIGITS = 5;          // eBIRForms 7.9.6.0 (RMC 36-2026) widened the branch code; confirm
 
@@ -670,6 +668,18 @@ export function TaxStyle() {
       .tx-amber { color: var(--warning-text); font-size: 11.5px; }
       .tx-pill { display: inline-block; font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--paper-deep); color: var(--green-deep); margin-left: 4px; }
       .tx-pill.warn { background: var(--warning-bg); color: var(--warning-text); }
+      .sal-months, .sal-filter { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; font-size: 12.5px; margin: 0 0 12px; }
+      .sal-filter { gap: 6px; margin-top: 12px; }
+      .sal-filter .tx-tab { padding: 5px 10px; font-size: 12px; }
+      .modal-body.sal-review { display: block; }
+      .modal-box.sal-review-box { max-width: min(1120px, 95vw); }
+      .sal-full { grid-column: 1 / -1; min-width: 0; }
+      .sal-check { display: block; font-size: 12.5px; margin: 0 0 12px; }
+      .import-preview-scroll.sal-rows { max-height: 42vh; }
+      .import-preview-scroll.sal-rows td { vertical-align: top; }
+      .import-preview-scroll.sal-rows td.sal-notes { white-space: normal; min-width: 280px; }
+      .sal-err { color: var(--danger-text); }
+      .sal-totals td { padding: 6px 8px !important; white-space: nowrap; }
       .tx-table td, .tx-table th { white-space: nowrap; }
       .tx-table td.wrap { white-space: normal; }
       @media (max-width: 720px) { .tx-grid2 { grid-template-columns: 1fr; } .tx-form td.num { width: 130px; } }

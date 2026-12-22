@@ -3,7 +3,7 @@
 // Item numbers follow published descriptions of the form: keep them in ITEMS_1601C so a different
 // numbering on the user's copy is a one-line change.
 import React, { useMemo, useState } from "react";
-import { FileText, Plus, Trash2, Copy, Users } from "lucide-react";
+import { FileText, Plus, Trash2, Copy, Users, Pencil } from "lucide-react";
 import {
   Field, NumberField, SectionHeader, getAvailableYears, MONTHS, uid, num, round2, fmtPlain, fmtParen,
   useRowSelection, SelectAllCheckbox, RowCheckbox, SelectionBar, EntryModalShell, LabeledField,
@@ -14,6 +14,8 @@ import {
   WorksheetButtons, ExportStatus, YearSelect, Notice,
 } from "./shared";
 import { employeeDisplayName, formatEmployeeTin, isMweRecord, employedDuring } from "./EmployeesRecord";
+import { payOf, lineIsMwe, changeLines, snapshotOf, yearIssues } from "./salary";
+import { SalaryEditModal, SalaryExcelBar } from "./MonthlySalaries";
 
 export const LINE_FIELDS_1601C = [
   ["totalComp", "Total Compensation", "14"],
@@ -38,7 +40,8 @@ export function lineWarnings1601c(l, rec) {
   const c = computeLine1601c(l);
   const w = [];
   if (c.totalNonTax > num(l.totalComp) + 0.004) w.push("Non-taxable amounts exceed Total Compensation");
-  const mwe = rec ? isMweRecord(rec) : false;
+  const mwe = lineIsMwe(l, rec);
+  if (l.pay && !mwe && !l.pay.below250k && c.taxable > 0) w.push("Below 250K isn't answered yet. Edit the salary to choose Yes or No");
   if (!mwe && (num(l.mweBasic) || num(l.mweOtherPay))) w.push("MWE columns used, but the record says SMW = No");
   if (mwe && num(l.taxWithheld) > 0) w.push("Minimum wage earner with tax withheld");
   if (num(l.taxWithheld) > 0 && c.netTaxable <= 0) w.push("Tax withheld with zero net taxable compensation");
@@ -156,12 +159,10 @@ function EmployeePickerModal({ candidates, onCancel, onPick }) {
 }
 
 const newLine = (rec, copyFrom) => {
-  const l = { id: uid(), employeeId: rec.id, totalComp: 0, mweBasic: 0, mweOtherPay: 0, thirteenthOther: 0, deMinimis: 0, mandatoryContrib: 0, otherNonTax: 0, otherNonTaxSpecify: "", notSubjectToWht: 0, taxWithheld: 0 };
+  const mwe = isMweRecord(rec) ? "Y" : "N";
   // Copy keeps the regular pay; one-off 13th month / other benefits and the tax withheld are left for the user.
-  if (copyFrom) return { ...l, ...copyFrom, id: uid(), totalComp: round2(num(copyFrom.totalComp) - num(copyFrom.thirteenthOther)), thirteenthOther: 0, taxWithheld: 0 };
-  const basic = num(rec.defaultMonthlyBasic);
-  if (basic) { l.totalComp = basic; if (isMweRecord(rec)) l.mweBasic = basic; }
-  return l;
+  const pay = copyFrom ? { ...payOf(copyFrom, rec), benefits: 0, tax: 0, days: 0 } : { basic: num(rec.defaultMonthlyBasic), mwe };
+  return { id: uid(), employeeId: rec.id, pay };
 };
 
 export function Form1601CPage({ data, setData, onNavigate }) {
@@ -186,12 +187,16 @@ export function Form1601CPage({ data, setData, onNavigate }) {
   const anyTax = calc.t("anyTaxWithheld", info.defaultAnyTax);
   const sel = useRowSelection();
   const [picker, setPicker] = useState(false);
+  const [editId, setEditId] = useState(null);
+  const issues = useMemo(() => yearIssues(data, year, monthIdx), [data.form1601c, data.compLimits, year, monthIdx]);
+  const snap = form.filed && form.filedSnapshot ? form.filedSnapshot.v : null;
+  const changedAfter = snap ? [["i14", "14"], ["i19", "19"], ["i25", "25"], ["i36", "36"]].filter(([k]) => Math.abs(num(snap[k]) - num(calc.v[k])) >= 0.005) : [];
 
   const monthStart = new Date(year, monthIdx, 1), monthEndD = new Date(year, monthIdx + 1, 0);
   const inMonth = new Set(lines.map((l) => l.employeeId));
   // Inactive records stay pickable for the months before their separation date.
   const candidates = records.filter((e) => (e.active !== "No" || e.dateSeparated) && employedDuring(e, monthStart, monthEndD) && !inMonth.has(e.id));
-  const setLines = (fn) => rt.update((cur) => ({ ...cur, lines: fn(cur.lines || []) }));
+  const setLines = (fn) => setData((d) => changeLines(d, key, fn));
   const addEmployees = (ids) => { setLines((ls) => [...ls, ...ids.map((id) => newLine(recById.get(id)))]); setPicker(false); };
   const prevKey = monthIdx === 0 ? monthKey(year - 1, 11) : monthKey(year, monthIdx - 1);
   const prevLines = ((data.form1601c || {})[prevKey] || {}).lines || [];
@@ -231,10 +236,12 @@ export function Form1601CPage({ data, setData, onNavigate }) {
         right={<WorksheetButtons hook={exp} />} />
       <ExportStatus status={exp.status} />
       <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={[["tin", "TIN"], ["rdo", "RDO Code"], ["address", "Registered Address"], ["zipCode", "ZIP"], ["contactNumber", "Contact Number"], ["email", "Email Address"], ["withholdingCategory", "Category of Withholding Agent"]]} />
-      <ReturnStatusBar rt={rt} dueDefault={due} dueNote={monthIdx === 11 ? "December: January 25 · verify" : "verify weekends / holidays / eFPS"}>
+      <ReturnStatusBar rt={rt} dueDefault={due} dueNote={monthIdx === 11 ? "December: January 25 · verify" : "verify weekends / holidays / eFPS"}
+        onFiled={() => rt.patch({ filedSnapshot: snapshotOf(form) })} onUnfiled={() => rt.patch({ filedSnapshot: null })}>
         <select className="io-select" value={monthIdx} onChange={(e) => setMonthIdx(Number(e.target.value))}>{MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}</select>
         <YearSelect years={getAvailableYears(data)} value={year} onChange={setYear} />
       </ReturnStatusBar>
+      {changedAfter.length > 0 && <Notice>Records changed after filing. {changedAfter.map(([k, n]) => `Item ${n}: filed ${fmtParen(snap[k])}, now ${fmtParen(calc.v[k])}`).join(". ")}.</Notice>}
       {calc.t("amended") === "Yes" && <Notice>Amended return: item 28 is unlocked. Key in the figures of the original filing (tax remitted in the return previously filed).</Notice>}
       <FormSection section={secs.header} calc={calc} rt={{ ...rt, form: { ...form, m: { anyTaxWithheld: info.defaultAnyTax, ...(form.m || {}) } } }} />
       <BackgroundBlock items={bgItems(info0)} onNavigate={onNavigate} />
@@ -249,6 +256,7 @@ export function Form1601CPage({ data, setData, onNavigate }) {
             <button className="io-btn" onClick={copyPrev} disabled={!prevLines.length} title="Copies the employee list and pay of the previous month. Tax withheld is left blank."><Copy size={13} /> Copy lines from previous month</button>
           </div>
         </div>
+        <div className="tx-note"><SalaryExcelBar data={data} setData={setData} year={year} monthIdx={monthIdx} /></div>
         {records.length === 0 && <div className="tx-note">No employees yet. Add them in Setup → Employees Record. {onNavigate && <button className="tx-link" onClick={() => onNavigate("employeerecords")}>Open Employees Record</button>}</div>}
         {sel.selected.size > 0 && <SelectionBar count={sel.selected.size} onClear={sel.clear}><button className="io-btn danger" onClick={removeSelected}><Trash2 size={13} /> Remove selected</button></SelectionBar>}
         <div className="table-scroll">
@@ -271,17 +279,17 @@ export function Form1601CPage({ data, setData, onNavigate }) {
                 return (
                   <tr key={l.id} className={sel.selected.has(l.id) ? "row-selected" : ""}>
                     <td className="text-center"><RowCheckbox id={l.id} selected={sel.selected} toggle={sel.toggle} /></td>
-                    <td className="wrap">{rec ? employeeDisplayName(rec) : <span className="tx-amber">Employee record deleted</span>}{rec && isMweRecord(rec) && <span className="tx-pill">MWE</span>}
-                      {warns.map((w) => <div key={w} className="tx-amber">⚠ {w}</div>)}
-                      {num(l.otherNonTax) !== 0 && <div style={{ maxWidth: 220 }}><Field value={l.otherNonTaxSpecify} onChange={(v) => setCell(l.id, "otherNonTaxSpecify", v)} placeholder="Other non-taxable: specify" /></div>}
+                    <td className="wrap">{rec ? employeeDisplayName(rec) : <span className="tx-amber">Employee record deleted</span>}{rec && lineIsMwe(l, rec) && <span className="tx-pill">MWE</span>}{l.pay && rec && <button className="tx-icon-btn" title="Edit salary" aria-label={`Edit salary, ${employeeDisplayName(rec)}`} onClick={() => setEditId(l.employeeId)}><Pencil size={12} /></button>}
+                      {[...warns, ...(issues.get(l.employeeId) || [])].map((w) => <div key={w} className="tx-amber">⚠ {w}</div>)}
+                      {!l.pay && num(l.otherNonTax) !== 0 && <div style={{ maxWidth: 220 }}><Field value={l.otherNonTaxSpecify} onChange={(v) => setCell(l.id, "otherNonTaxSpecify", v)} placeholder="Other non-taxable: specify" /></div>}
                     </td>
                     <td>{rec ? formatEmployeeTin(rec.tin) : ""}</td>
-                    {LINE_FIELDS_1601C.slice(0, 7).map(([k]) => <td key={k}><NumberField value={l[k]} onChange={(v) => setCell(l.id, k, v)} align="right" /></td>)}
+                    {LINE_FIELDS_1601C.slice(0, 7).map(([k]) => (l.pay ? <td key={k} className="num">{fmtPlain(num(l[k]))}</td> : <td key={k}><NumberField value={l[k]} onChange={(v) => setCell(l.id, k, v)} align="right" /></td>))}
                     <td className="num">{fmtPlain(c.totalNonTax)}</td>
                     <td className="num">{fmtParen(c.taxable)}</td>
-                    <td><NumberField value={l.notSubjectToWht} onChange={(v) => setCell(l.id, "notSubjectToWht", v)} align="right" /></td>
+                    {l.pay ? <td className="num">{fmtPlain(num(l.notSubjectToWht))}</td> : <td><NumberField value={l.notSubjectToWht} onChange={(v) => setCell(l.id, "notSubjectToWht", v)} align="right" /></td>}
                     <td className="num">{fmtParen(c.netTaxable)}</td>
-                    <td><NumberField value={l.taxWithheld} onChange={(v) => setCell(l.id, "taxWithheld", v)} align="right" /></td>
+                    {l.pay ? <td className="num">{fmtPlain(num(l.taxWithheld))}</td> : <td><NumberField value={l.taxWithheld} onChange={(v) => setCell(l.id, "taxWithheld", v)} align="right" /></td>}
                   </tr>
                 );
               })}
@@ -303,6 +311,7 @@ export function Form1601CPage({ data, setData, onNavigate }) {
       <FormSection section={secs.part2} calc={calc} rt={rt} />
       <PaymentDetails rt={rt} title="Part III – Details of Payment (items 37 to 40)" firstItem={37} amountDue={calc.v.i36} />
       <Declaration data={data} rt={rt} />
+      {editId && <SalaryEditModal key={editId + key} data={data} setData={setData} employeeId={editId} monthKey={key} onClose={() => setEditId(null)} />}
       {picker && <EmployeePickerModal candidates={candidates} onCancel={() => setPicker(false)} onPick={addEmployees} />}
     </div>
   );

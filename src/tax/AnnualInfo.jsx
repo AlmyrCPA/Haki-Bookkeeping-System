@@ -15,10 +15,11 @@ import * as XLSX from "xlsx";
 import {
   TaxStyle, makeCalc, useReturn, FormSection, ReturnStatusBar, BackgroundBlock, CompanyPrereqWarning, Declaration, companyInfo,
   monthKey, quarterKey, sectionBlock, infoBlock, signatureBlock, useWorksheetExport, WorksheetButtons, ExportStatus,
-  YearSelect, Notice, ReconStrip, SubTabs, AttachmentChecklist, attachCount, graduatedTax, BENEFITS_CEILING, PAYMENT_ROWS,
+  YearSelect, Notice, ReconStrip, SubTabs, AttachmentChecklist, attachCount, graduatedTax, PAYMENT_ROWS,
   paymentTotal, mdy, WORKSHEET_NOTE,
 } from "./shared";
 import { compute1601c } from "./Form1601C";
+import { compLimits } from "./salary";
 import { compute1601eq, ewtByAtcForQuarter } from "./EwtReturns";
 import { employeeDisplayName, formatEmployeeTin, isMweRecord, employedDuring } from "./EmployeesRecord";
 import { compute0619e } from "./EwtReturns";
@@ -41,6 +42,7 @@ function firstPayment(form) {
 // previous-employer figures from the linked Alphalist of Employees row (the 2316 they submitted).
 export function buildCompAlphalist(data, year) {
   const records = data.employeeRecords || [];
+  const ceiling = num(compLimits(data, year).benefits);
   const sums = new Map();
   for (let m = 0; m < 12; m++) {
     const f = (data.form1601c || {})[monthKey(year, m)];
@@ -48,6 +50,7 @@ export function buildCompAlphalist(data, year) {
     (f.lines || []).forEach((l) => {
       const s = sums.get(l.employeeId) || { totalComp: 0, mweBasic: 0, mweOtherPay: 0, thirteenthOther: 0, deMinimis: 0, mandatoryContrib: 0, otherNonTax: 0, notSubjectToWht: 0, taxWithheld: 0, months: Array(12).fill(0), taxMonths: Array(12).fill(0) };
       ["totalComp", "mweBasic", "mweOtherPay", "thirteenthOther", "deMinimis", "mandatoryContrib", "otherNonTax", "notSubjectToWht", "taxWithheld"].forEach((k) => { s[k] += num(l[k]); });
+      s.benefits = (s.benefits || 0) + (l.pay ? num(l.pay.benefits) : num(l.thirteenthOther)); // before the ceiling split
       s.months[m] += num(l.totalComp); s.taxMonths[m] += num(l.taxWithheld);
       sums.set(l.employeeId, s);
     });
@@ -57,8 +60,8 @@ export function buildCompAlphalist(data, year) {
   const rows = records.filter((e) => sums.has(e.id) || employedDuring(e, jan1, dec31) && e.dateHired).map((e) => {
     const s = sums.get(e.id) || { totalComp: 0, mweBasic: 0, mweOtherPay: 0, thirteenthOther: 0, deMinimis: 0, mandatoryContrib: 0, otherNonTax: 0, notSubjectToWht: 0, taxWithheld: 0, months: Array(12).fill(0), taxMonths: Array(12).fill(0) };
     const mwe = isMweRecord(e);
-    const benefitsExempt = Math.min(s.thirteenthOther, BENEFITS_CEILING);
-    const benefitsTaxable = round2(Math.max(0, s.thirteenthOther - BENEFITS_CEILING));
+    const benefitsExempt = Math.min(s.thirteenthOther, ceiling);
+    const benefitsTaxable = round2(Math.max(0, num(s.benefits) - ceiling));
     const nonTax = round2(s.mweBasic + s.mweOtherPay + benefitsExempt + s.deMinimis + s.mandatoryContrib + s.otherNonTax + s.notSubjectToWht);
     const gross = round2(s.totalComp);
     const taxable = round2(Math.max(0, gross - nonTax));
