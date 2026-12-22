@@ -1,10 +1,9 @@
 // Income tax return figures (1701Q / 1702Q / 1701 / 1702-RT), read from the same GL postings as the
-// Income Statement (computeIncomeStatement handles inventory-based cost of goods sold). Nothing here
+// Income Statement (computeStatement handles inventory-based cost of goods sold). Nothing here
 // loops over the journals directly.
-import { num, round2, computeIncomeStatement, inRange, ITR_LINES, ITR_NON_DEDUCTIBLE, parseAppDate, computeAssetRow } from "../BookkeepingApp";
+import { num, round2, inRange, ITR_LINES, ITR_NON_DEDUCTIBLE, parseAppDate, computeAssetRow } from "../BookkeepingApp";
+import { computeStatement, isContraRevenue, isOtherIncome } from "../pnl/statement";
 
-const isContraRevenue = (a) => /discount|return|allowance/i.test(a.name || "") || /contra/i.test(a.notes || "");
-const isOtherIncome = (a) => /other income/i.test(`${a.category || ""} ${a.accountType || ""}`) || /other income|interest income|gain/i.test(a.name || "");
 export const isFinalTaxAccount = (a) => a.finalTax === "Yes";
 
 function inventoryFor(data, year, monthIdx) {
@@ -19,7 +18,7 @@ export function incomeFigures(data, postings, start, end) {
   const coa = data.coa || [];
   const byCode = new Map();
   (postings || []).forEach((p) => {
-    if (!inRange(p.date, start, end)) return;
+    if (p.closing || !inRange(p.date, start, end)) return;
     const s = byCode.get(p.code) || { d: 0, c: 0 };
     s.d += p.debit; s.c += p.credit;
     byCode.set(p.code, s);
@@ -39,16 +38,12 @@ export function incomeFigures(data, postings, start, end) {
     } else sales += amt;
   });
 
-  // Cost of sales: the Income Statement's COGS (with inventory) + cost of services, plus any other
-  // Cost of Sales account it doesn't cover.
+  // Cost of sales: the Income Statement's COGS (with inventory) + cost of services.
   const endMonth = end.getMonth();
   const inv = inventoryFor(data, end.getFullYear(), endMonth);
   const isFullFromJan = start.getMonth() === 0 && start.getDate() === 1;
-  const stmt = computeIncomeStatement(postings || [], coa, start, end, isFullFromJan ? inv.beg : 0, num(inv.end));
-  const covered = new Set(["5001", "5002", "5003"]);
-  let otherCos = 0;
-  coa.filter((a) => a.type === "Cost of Sales" && !covered.has(a.code) && a.category !== "Cost of services").forEach((a) => { otherCos += debit(a.code); });
-  const costOfSales = round2(stmt.cogs + stmt.totalCostOfServices + otherCos);
+  const stmt = computeStatement(data, postings || [], start, end, { beg: isFullFromJan ? inv.beg : 0, end: num(inv.end) });
+  const costOfSales = round2(stmt.cogs + stmt.cos);
 
   const lines = Object.fromEntries(ITR_LINES.map((l) => [l, 0]));
   const unmapped = [], nonDeductible = [];

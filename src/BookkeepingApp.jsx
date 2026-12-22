@@ -23,7 +23,8 @@ import { EwtReturnsPage } from "./tax/EwtReturns";
 import { IncomeQuarterlyPage } from "./tax/IncomeQuarterly";
 import { IncomeAnnualPage } from "./tax/IncomeAnnual";
 import { AnnualInfoPage, downloadEmployeeAlphalistPdf } from "./tax/AnnualInfo";
-import { computeStatement } from "./pnl/statement";
+import { IncomeStatementPage } from "./pnl/IncomeStatementPage";
+import { isClosingEntry } from "./pnl/closing";
 
 /* ============================== CONSTANTS ============================== */
 
@@ -1847,11 +1848,15 @@ function buildPostings(data) {
     push(r.date, r.coaCode || "1200", 0, num(r.amount), "Cash Receipts", r.orNo, "receipts", r.id, null, true, r.from, r.desc);
   });
 
+  const coaMap = Object.fromEntries((data.coa || []).map((a) => [a.code, a]));
   data.generalJournal.forEach((jv) => {
+    const from = postings.length;
     (jv.lines || []).forEach((l) => {
       if (!jv.date || !l.account || (!num(l.debit) && !num(l.credit))) return;
       push(jv.date, l.account, num(l.debit), num(l.credit), "General Journal", jv.jvNo, "generaljournal", jv.id, l.id, true, "", jv.particulars);
     });
+    // Closing entries stay in the ledger and Balance Sheet; the Income Statement and income tax figures skip them.
+    if (isClosingEntry(jv, coaMap)) for (let i = from; i < postings.length; i++) postings[i].closing = true;
   });
 
   return postings;
@@ -2496,6 +2501,8 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
   const [page, setPage] = useState("dashboard");
   const [navOpen, setNavOpen] = useState(false);
   const [saveState, setSaveState] = useState("idle"); // idle | saving | saved
+  // Income Statement view, dates and expanded rows — kept while other pages are open, per client.
+  const [pnlUi, setPnlUi] = useState({ clientId: null, ui: null });
 
   // Tracks the last document we know Firestore holds, so the debounced save can
   // skip no-op writes (and the echo of our own snapshot) instead of looping.
@@ -2695,7 +2702,8 @@ export default function BookkeepingApp({ clientId, clientSwitcher, onSignOut }) 
           {page === "ledger" && <GeneralLedgerPage data={data} postings={postings} coaMap={coaMap} />}
           {page === "transactions" && <TransactionDetailsPage data={data} setData={guardedSetData} postings={postings} coaMap={coaMap} />}
           {page === "trial" && <TrialBalancePage data={data} postings={postings} coaMap={coaMap} />}
-          {page === "income" && <IncomeStatementPage data={data} setData={guardedSetData} postings={postings} coaMap={coaMap} />}
+          {page === "income" && <IncomeStatementPage key={clientId} data={data} setData={guardedSetData} postings={postings}
+            ui={pnlUi.clientId === clientId ? pnlUi.ui : null} setUi={(ui) => setPnlUi({ clientId, ui })} />}
           {page === "balance" && <BalanceSheetPage data={data} postings={postings} coaMap={coaMap} />}
           {page === "apaging" && <AgingReportPage data={data} side="AP" />}
           {page === "araging" && <AgingReportPage data={data} side="AR" />}
@@ -3840,9 +3848,11 @@ function JournalVoucherModal({ data, onCancel, onSubmit, nextJvNo, initial, titl
   const debitSum = round2(lines.reduce((a, l) => a + num(l.debit), 0));
   const creditSum = round2(lines.reduce((a, l) => a + num(l.credit), 0));
   const balanced = debitSum === creditSum && debitSum > 0;
+  const [closingChoice, setClosingChoice] = useState(initial?.closingEntry); // undefined until someone decides
+  const closing = isClosingEntry({ closingEntry: closingChoice, particulars, lines }, Object.fromEntries(data.coa.map((a) => [a.code, a])));
   return (
     <EntryModalShell title={title || "Add Journal Voucher"} submitLabel={submitLabel || "Add voucher"} onCancel={onCancel} lockDates={[date, initial && initial.id && initial.date]}
-      onSubmit={() => onSubmit({ id: uid(), jvNo, date, particulars, lines: lines.map((l) => ({ id: uid(), account: l.account, debit: num(l.debit), credit: num(l.credit) })) })}>
+      onSubmit={() => onSubmit({ id: uid(), jvNo, date, particulars, lines: lines.map((l) => ({ id: uid(), account: l.account, debit: num(l.debit), credit: num(l.credit) })), ...(closingChoice === undefined ? {} : { closingEntry: closingChoice }) })}>
       <LabeledField label="JV No."><Field value={jvNo} onChange={(v) => { setJvNo(v); setJvNoTouched(true); }} placeholder="JV-2026-001" /></LabeledField>
       <LabeledField label="Date"><Field type="date" value={date} onChange={setDate} /></LabeledField>
       <LabeledField label="Particulars" wide><Field value={particulars} onChange={setParticulars} placeholder="Particulars / description of entry" /></LabeledField>
@@ -3862,6 +3872,7 @@ function JournalVoucherModal({ data, onCancel, onSubmit, nextJvNo, initial, titl
         </table>
         <AddRowBtn onClick={addLine}>Add line</AddRowBtn>
       </div>
+      <label className="qf-check"><input type="checkbox" checked={closing} onChange={(e) => setClosingChoice(e.target.checked)} /> Year-end closing entry (left out of the Income Statement)</label>
       <ComputedPreview items={[["Debit total", fmt(debitSum)], ["Credit total", fmt(creditSum)], ["Status", debitSum === 0 && creditSum === 0 ? "Empty" : balanced ? "Balanced ✓" : "Out of balance ⚠"]]} />
     </EntryModalShell>
   );
@@ -8105,132 +8116,7 @@ function TrialBalancePage({ data, postings, coaMap }) {
 
 /* ============================== INCOME STATEMENT ============================== */
 
-// Figures for the Income Statement page and the tax returns, from the shared computation in src/pnl/statement.js.
-function computeIncomeStatement(postings, coa, start, end, begInv, endInv) {
-  const st = computeStatement({ coa }, postings, start, end, { beg: begInv, end: endInv });
-  const amt = (code) => st.amounts[code] || 0;
-  const list = (...sections) => st.accounts.filter((a) => sections.includes(a.section) && amt(a.code)).map((a) => ({ name: a.name, amount: amt(a.code) }));
-  return {
-    sales: amt("4000"), salesDiscount: -amt("4001") || 0, salesReturns: round2(amt("4000") + amt("4001") - st.netSales), netSales: st.netSales,
-    begInv: st.inventory.beg, purchases: amt("5001"), handling: amt("5002"), purchReturns: -amt("5003") || 0, endInv: st.inventory.end, cogs: st.cogs,
-    costOfServices: list("cos"), totalCostOfServices: st.cos, grossProfit: st.grossProfit, otherIncome: st.otherIncome,
-    expenses: list("opex", "otherExpense", "tax"), totalExpenses: round2(st.opex + st.otherExpense + st.tax), netIncome: st.netIncome,
-  };
-}
-
-function IncomeStatementPage({ data, setData, postings, coaMap }) {
-  const [year, setYear] = useState(2026);
-  const [periodType, setPeriodType] = useState("Full Year");
-  const [monthIdx, setMonthIdx] = useState(0);
-  const [quarterIdx, setQuarterIdx] = useState(0);
-
-  let start, end, label;
-  if (periodType === "Month") { start = new Date(year, monthIdx, 1); end = monthEnd(year, monthIdx); label = `${MONTHS[monthIdx]} ${year}`; }
-  else if (periodType === "Quarter") { const q = QUARTERS[quarterIdx]; start = new Date(year, q.months[0], 1); end = monthEnd(year, q.months[2]); label = `${q.label} ${year}`; }
-  else { start = new Date(year, 0, 1); end = monthEnd(year, 11); label = `Calendar Year ${year}`; }
-
-  // Beginning Inventory is anchored to the YEAR (the Jan 1 balance) regardless of which period
-  // you're viewing — stored under month 0 so Month/Quarter/Full-Year views all agree on it.
-  const yearBeginRecord = data.inventoryLog.find((x) => x.year === year && x.month === 0) || { beginning: 0 };
-  const inv = data.inventoryLog.find((x) => x.year === year && x.month === (periodType === "Month" ? monthIdx : 11)) || { beginning: 0, ending: 0 };
-  const setBeginning = (v) => {
-    setData((d) => {
-      const existing = d.inventoryLog.find((x) => x.year === year && x.month === 0);
-      if (existing) return { ...d, inventoryLog: d.inventoryLog.map((x) => x === existing ? { ...x, beginning: num(v) } : x) };
-      return { ...d, inventoryLog: [...d.inventoryLog, { id: uid(), year, month: 0, beginning: num(v), ending: 0 }] };
-    });
-  };
-  const setEnding = (v) => {
-    const m = periodType === "Month" ? monthIdx : 11;
-    setData((d) => {
-      const existing = d.inventoryLog.find((x) => x.year === year && x.month === m);
-      if (existing) return { ...d, inventoryLog: d.inventoryLog.map((x) => x === existing ? { ...x, ending: num(v) } : x) };
-      return { ...d, inventoryLog: [...d.inventoryLog, { id: uid(), year, month: m, beginning: 0, ending: num(v) }] };
-    });
-  };
-
-  const stmt = useMemo(() => computeIncomeStatement(postings, data.coa, start, end, num(yearBeginRecord.beginning), num(inv.ending)), [postings, data.coa, start, end, yearBeginRecord, inv]);
-  const operatingProfit = round2(stmt.grossProfit - stmt.totalExpenses);
-  const [, forceRefresh] = useState(0);
-
-  return (
-    <div className="pnl-shell">
-      <div className="pnl-toolbar">
-        <div className="pnl-toolbar-top">
-          <h1>Profit &amp; Loss Statement</h1>
-          <div className="pnl-badge">Standard Profit &amp; Loss <ChevronDown size={13} /></div>
-        </div>
-        <div className="pnl-daterange-label">Date Range: <strong>{label}</strong></div>
-        <div className="pnl-controls-row">
-          <div className="pnl-date-input">{formatDMY(start)}</div>
-          <div className="pnl-date-input">{formatDMY(end)}</div>
-          <select className="pnl-select" value={year} onChange={(e) => setYear(Number(e.target.value))}>
-            {getAvailableYears(data).map((y) => <option key={y} value={y}>{y}</option>)}
-          </select>
-          <select className="pnl-select" value={periodType} onChange={(e) => setPeriodType(e.target.value)}>
-            <option>Full Year</option><option>Quarter</option><option>Month</option>
-          </select>
-          {periodType === "Quarter" && <select className="pnl-select" value={quarterIdx} onChange={(e) => setQuarterIdx(Number(e.target.value))}>{QUARTERS.map((q, i) => <option key={q.label} value={i}>{q.label}</option>)}</select>}
-          {periodType === "Month" && <select className="pnl-select" value={monthIdx} onChange={(e) => setMonthIdx(Number(e.target.value))}>{MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}</select>}
-          <div className="pnl-toolbar-actions">
-            <button className="pnl-icon-btn" title="Chart view"><BarChart3 size={15} /></button>
-            <button className="pnl-icon-btn" title="Download"><FileDown size={15} /></button>
-            <button className="pnl-refresh-btn" onClick={() => forceRefresh((n) => n + 1)}><RefreshCw size={13} /> Refresh</button>
-          </div>
-        </div>
-      </div>
-
-      <div className="pnl-card">
-        <div className="pnl-card-head">
-          <div className="pnl-card-title">Profit &amp; Loss</div>
-          <div className="pnl-company">{data.company.name || "Your Company Name Inc."}</div>
-          <div className="pnl-currency">PHP (Philippine Peso)</div>
-          <div className="pnl-period">For the period {formatDMY(start)} to {formatDMY(end)}.</div>
-        </div>
-
-        <table className="pnl-table">
-          <tbody>
-            <tr className="pnl-section"><td colSpan={2}>Revenue</td></tr>
-            <tr className="pnl-line"><td>Sales</td><td className="num">{fmtPlain(stmt.sales)}</td></tr>
-            <tr className="pnl-line"><td>Sales Discount</td><td className="num">({fmtPlain(stmt.salesDiscount)})</td></tr>
-            <tr className="pnl-line"><td>Sales Returns and Allowances</td><td className="num">({fmtPlain(stmt.salesReturns)})</td></tr>
-            <tr className="pnl-total"><td>Net Sales</td><td className="num">{fmtPlain(stmt.netSales)}</td></tr>
-
-            <tr className="pnl-section"><td colSpan={2}>Cost of Goods Sold</td></tr>
-            <tr className="pnl-line">
-              <td>Beginning Inventory</td>
-              <td className="num pnl-input-cell"><Field type="number" align="right" value={yearBeginRecord.beginning} onChange={setBeginning} /></td>
-            </tr>
-            <tr className="pnl-line"><td>Purchases</td><td className="num">{fmtPlain(stmt.purchases)}</td></tr>
-            <tr className="pnl-line"><td>Purchase Returns &amp; Allowances</td><td className="num">({fmtPlain(stmt.purchReturns)})</td></tr>
-            <tr className="pnl-line"><td>Handling Cost</td><td className="num">{fmtPlain(stmt.handling)}</td></tr>
-            <tr className="pnl-line">
-              <td>Ending Inventory</td>
-              <td className="num pnl-input-cell">(<Field type="number" align="right" value={inv.ending} onChange={setEnding} />)</td>
-            </tr>
-            <tr className="pnl-total"><td>Total Cost of Goods Sold</td><td className="num">{fmtPlain(stmt.cogs)}</td></tr>
-
-            <tr className="pnl-section"><td colSpan={2}>Cost of Services</td></tr>
-            {stmt.costOfServices.length === 0 && <tr className="pnl-line"><td className="dim">No cost of services posted this period</td><td className="num">—</td></tr>}
-            {stmt.costOfServices.map((e) => <tr className="pnl-line" key={e.name}><td>{e.name}</td><td className="num">{fmtPlain(e.amount)}</td></tr>)}
-            <tr className="pnl-total"><td>Total Cost of Services</td><td className="num">{fmtPlain(stmt.totalCostOfServices)}</td></tr>
-
-            <tr className="pnl-grand"><td>Gross Profit</td><td className="num">{fmtPlain(stmt.grossProfit)}</td></tr>
-
-            <tr className="pnl-section"><td colSpan={2}>Operating Expense</td></tr>
-            {stmt.expenses.length === 0 && <tr className="pnl-line"><td className="dim">No expenses posted this period</td><td className="num">—</td></tr>}
-            {stmt.expenses.map((e) => <tr className="pnl-line" key={e.name}><td>{e.name}</td><td className="num">{fmtPlain(e.amount)}</td></tr>)}
-            <tr className="pnl-total"><td>Total Operating Expense</td><td className="num">{fmtPlain(stmt.totalExpenses)}</td></tr>
-            <tr className="pnl-grand"><td>Operating Profit</td><td className="num">{fmtPlain(operatingProfit)}</td></tr>
-
-            {stmt.otherIncome !== 0 && <tr className="pnl-line"><td>Other Income</td><td className="num">{fmtPlain(stmt.otherIncome)}</td></tr>}
-            <tr className="pnl-grand pnl-final"><td>Net Profit</td><td className="num">{fmtPlain(stmt.netIncome)}</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
+// The page lives in src/pnl/IncomeStatementPage.jsx.
 
 /* ============================== BALANCE SHEET ============================== */
 
@@ -12321,7 +12207,7 @@ export {
   usePagination, PageSizeSelect, PaginationBar, ImportExportBar, ImportStatus, useJournalImport, ExportBar, ExportStatus,
   useJournalExport, useReportExport, loadJsPDF, withTimeout, buildFilingDetails, reliefFormatTIN, reliefPadBranch,
   normalizeTin, renderAlphalistSchedulePdf, computeEwtSchedule, ewtSourceRows, buildQapRows, computeVatSchedule,
-  aggregateVatByYear, purchaseSlspiField, computeIncomeStatement, computeEmployeeRow, EMP_STATUS_OPTIONS,
+  aggregateVatByYear, purchaseSlspiField, CommitOnBlurDate, computeEmployeeRow, EMP_STATUS_OPTIONS,
   SEP_REASON_OPTIONS, isVatCompany, ITR_LINES, ITR_NON_DEDUCTIBLE, atcKey, EWT_GROUPS, ComputedPreview, useOverlayClose,
   computeAssetRow, buildPostings,
 };

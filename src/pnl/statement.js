@@ -18,13 +18,11 @@ export const isOtherIncome = (a) => /other income/i.test(`${a.category || ""} ${
 export function statementSection(a) {
   const cat = String(a.category || a.accountType || "");
   if (a.type === "Revenue") {
-    // Revenue accounts beyond the built-in ones aren't in the statement's totals yet.
-    if (a.code === "4000" || a.code === "4001" || /sales returns?|allowances?/i.test(a.name || "")) return "sales";
-    return a.code === "4002" ? "otherIncome" : null;
+    if (a.code === "4000" || isContraRevenue(a)) return "sales";
+    return isOtherIncome(a) ? "otherIncome" : "sales";
   }
   if (a.type === "Cost of Sales") {
-    if (a.category === "Cost of services") return "cos";
-    return ["5001", "5002", "5003"].includes(a.code) ? "cogs" : null;
+    return /cost of services?/i.test(cat) ? "cos" : "cogs";
   }
   if (a.type === "Expense") return /income tax/i.test(cat) ? "tax" : /other expense/i.test(cat) ? "otherExpense" : "opex";
   return null;
@@ -63,13 +61,14 @@ export function timedPostings(postings) {
 
 /* ============================== THE COMPUTATION ============================== */
 
+// Year-end closing entries are left out; otherwise a closed year would show zero income.
 // typed: { beg, end } — the inventory amounts entered on the page for this range.
 export function computeStatement(data, postings, start, end, typed = {}) {
   const s = start.getTime(), e = end.getTime();
   const net = new Map(); // code -> debit less credit
   let entryCount = 0;
   timedPostings(postings || []).forEach(({ p, t }) => {
-    if (t < s || t > e) return;
+    if (t < s || t > e || p.closing) return;
     entryCount++;
     net.set(p.code, (net.get(p.code) || 0) + p.debit - p.credit);
   });
@@ -99,4 +98,13 @@ export function computeStatement(data, postings, start, end, typed = {}) {
     netSales, cogs, cos, grossProfit, opex, operatingIncome, otherIncome, otherExpense, incomeBeforeTax, tax,
     netIncome: round2(incomeBeforeTax - tax),
   };
+}
+
+// The closing entries left out of any of the periods, once each: [{ ref, date }].
+export function closingEntriesIn(postings, periods) {
+  const out = new Map();
+  timedPostings(postings).forEach(({ p, t }) => {
+    if (p.closing && periods.some((x) => t >= x.start.getTime() && t <= x.end.getTime())) out.set(p.rowId, { ref: p.ref, date: p.date });
+  });
+  return [...out.values()];
 }
