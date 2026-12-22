@@ -23,6 +23,7 @@ import { EwtReturnsPage } from "./tax/EwtReturns";
 import { IncomeQuarterlyPage } from "./tax/IncomeQuarterly";
 import { IncomeAnnualPage } from "./tax/IncomeAnnual";
 import { AnnualInfoPage, downloadEmployeeAlphalistPdf } from "./tax/AnnualInfo";
+import { computeStatement } from "./pnl/statement";
 
 /* ============================== CONSTANTS ============================== */
 
@@ -8104,34 +8105,17 @@ function TrialBalancePage({ data, postings, coaMap }) {
 
 /* ============================== INCOME STATEMENT ============================== */
 
+// Figures for the Income Statement page and the tax returns, from the shared computation in src/pnl/statement.js.
 function computeIncomeStatement(postings, coa, start, end, begInv, endInv) {
-  const sumCode = (code) => { let d = 0, c = 0; postings.forEach((p) => { if (p.code === code && inRange(p.date, start, end)) { d += p.debit; c += p.credit; } }); return { d, c }; };
-  const sales = sumCode("4000").c - sumCode("4000").d;
-  const salesDiscount = sumCode("4001").d - sumCode("4001").c;
-  // Sales returns and allowances (credit memos post here): every Revenue account named like it.
-  const salesReturns = coa.filter((a) => a.type === "Revenue" && a.code !== "4001" && /sales returns?|allowances?/i.test(a.name || ""))
-    .reduce((s, a) => { const x = sumCode(a.code); return s + x.d - x.c; }, 0);
-  const netSales = round2(sales - salesDiscount - salesReturns);
-  const purchases = sumCode("5001").d - sumCode("5001").c;
-  const handling = sumCode("5002").d - sumCode("5002").c;
-  const purchReturns = sumCode("5003").c - sumCode("5003").d;
-  const cogs = round2(begInv + purchases + handling - purchReturns - endInv);
-  const costOfServicesAccounts = coa.filter((a) => a.type === "Cost of Sales" && a.category === "Cost of services");
-  const costOfServices = costOfServicesAccounts.map((a) => {
-    const s = sumCode(a.code);
-    return { name: a.name, amount: round2(s.d - s.c) };
-  }).filter((e) => e.amount !== 0);
-  const totalCostOfServices = round2(costOfServices.reduce((a, e) => a + e.amount, 0));
-  const grossProfit = round2(netSales - cogs - totalCostOfServices);
-  const otherIncome = sumCode("4002").c - sumCode("4002").d;
-  const expenseAccounts = coa.filter((a) => a.type === "Expense");
-  const expenses = expenseAccounts.map((a) => {
-    const s = sumCode(a.code);
-    return { name: a.name, amount: round2(s.d - s.c) };
-  }).filter((e) => e.amount !== 0);
-  const totalExpenses = round2(expenses.reduce((a, e) => a + e.amount, 0));
-  const netIncome = round2(grossProfit + otherIncome - totalExpenses);
-  return { sales: round2(sales), salesDiscount: round2(salesDiscount), salesReturns: round2(salesReturns), netSales, begInv, purchases: round2(purchases), handling: round2(handling), purchReturns: round2(purchReturns), endInv, cogs, costOfServices, totalCostOfServices, grossProfit, otherIncome: round2(otherIncome), expenses, totalExpenses, netIncome };
+  const st = computeStatement({ coa }, postings, start, end, { beg: begInv, end: endInv });
+  const amt = (code) => st.amounts[code] || 0;
+  const list = (...sections) => st.accounts.filter((a) => sections.includes(a.section) && amt(a.code)).map((a) => ({ name: a.name, amount: amt(a.code) }));
+  return {
+    sales: amt("4000"), salesDiscount: -amt("4001") || 0, salesReturns: round2(amt("4000") + amt("4001") - st.netSales), netSales: st.netSales,
+    begInv: st.inventory.beg, purchases: amt("5001"), handling: amt("5002"), purchReturns: -amt("5003") || 0, endInv: st.inventory.end, cogs: st.cogs,
+    costOfServices: list("cos"), totalCostOfServices: st.cos, grossProfit: st.grossProfit, otherIncome: st.otherIncome,
+    expenses: list("opex", "otherExpense", "tax"), totalExpenses: round2(st.opex + st.otherExpense + st.tax), netIncome: st.netIncome,
+  };
 }
 
 function IncomeStatementPage({ data, setData, postings, coaMap }) {
@@ -12339,5 +12323,5 @@ export {
   normalizeTin, renderAlphalistSchedulePdf, computeEwtSchedule, ewtSourceRows, buildQapRows, computeVatSchedule,
   aggregateVatByYear, purchaseSlspiField, computeIncomeStatement, computeEmployeeRow, EMP_STATUS_OPTIONS,
   SEP_REASON_OPTIONS, isVatCompany, ITR_LINES, ITR_NON_DEDUCTIBLE, atcKey, EWT_GROUPS, ComputedPreview, useOverlayClose,
-  computeAssetRow,
+  computeAssetRow, buildPostings,
 };
