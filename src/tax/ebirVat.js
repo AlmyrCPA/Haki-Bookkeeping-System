@@ -7,16 +7,16 @@ import { cents, oneLine, peso, common, finish, future, mustBePositive } from "./
 import layouts from "./ebirLayouts.json";
 
 const amt = (v) => formatAmount(cents(v), { default: "0.00" });
-const badText = (s) => /[<>&=]|[^\x20-\x7e]/.test(s);
+export const badText = (s) => /[<>&=]|[^\x20-\x7e]/.test(s);
 const fiscal = (i) => (Number(i.c.fiscalYearEndMonth) || 12) !== 12;
 const FISCAL = "This client's fiscal year doesn't end in December. Haki works out this return by calendar quarter only, so encode it in eBIRForms yourself.";
 
 // A description that goes with an amount.
-function describe(errors, amount, text, no, place) {
+export function describe(errors, amount, text, no, place, max = 60) {
   const t = oneLine(text);
   if (!amount) return "";
   if (!t) errors.push({ text: `Item ${no} has an amount but no description.`, place });
-  else if (t.length > 60 || badText(t)) errors.push({ text: `Item ${no}: the description must be 60 characters or fewer, without letters such as Ñ or the signs & < > =.`, place });
+  else if (t.length > max || badText(t)) errors.push({ text: `Item ${no}: the description must be ${max} characters or fewer, without letters such as Ñ or the signs & < > =.`, place });
   return t;
 }
 

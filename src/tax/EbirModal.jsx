@@ -8,7 +8,9 @@ const PLACE = { company: "Open Company Details", "c16-sched": "Go to Schedule 1"
   "ewt-header": "Go to the header", "ewt-atc": "Go to the ATC rows", "ewt-part2": "Go to remittances", atc: "Open ATC Reference",
   "vat-header": "Go to the header", "vat-relief": "Go to Part I", "vat-part4": "Go to Part IV", "vat-part2": "Go to Part II", "vat-s1": "Go to Schedule 1", "vat-s2": "Go to Schedule 2", "vat-s3": "Go to Schedule 3", "vat-s4": "Go to Schedule 4",
   "pt-header": "Go to the header", "pt-relief": "Go to Part I", "pt-s1": "Go to Schedule 1", "pt-part2": "Go to Part II",
-  "a16-header": "Go to the header", "a16-part1": "Go to Part I", "a16-part2": "Go to Part II", "a16-s1": "Go to Schedule 1", "a16-s2": "Go to Schedule 2" };
+  "a16-header": "Go to the header", "a16-part1": "Go to Part I", "a16-part2": "Go to Part II", "a16-s1": "Go to Schedule 1", "a16-s2": "Go to Schedule 2",
+  "iq-header": "Go to the header", "iq-part1": "Go to Part I", "iq-part2": "Go to Part II", "iq-part3": "Go to Part III", "iq-s1": "Go to Schedule 1", "iq-s2": "Go to Schedule 2", "iq-s3": "Go to Schedule 3", "iq-s4": "Go to Schedule 4",
+  "ii-election": "Go to tax rate and deduction", "ii-s1": "Go to Schedule I", "ii-s2": "Go to Schedule II", "ii-s3": "Go to Schedule III", "ii-s4": "Go to Schedule IV" };
 export function EbirModal({ result, formName = "1601-C", version = "1601Cv2018", period, amended, amendNo, onAmendNo, onGo, onClose }) {
   const overlay = useOverlayClose(onClose);
   const [done, setDone] = useState(null);

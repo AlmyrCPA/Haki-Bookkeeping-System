@@ -150,8 +150,12 @@ export function useReturn(data, setData, storeKey, periodKey, defaults) {
   };
 }
 
+// 49 centavos or less drop down, 50 or more round up, as the forms say.
+export const roundPeso = (x) => { const v = round2(num(x)); return (Math.sign(v) * Math.floor((Math.round(Math.abs(v) * 100) + 50) / 100)) || 0; };
+
 // Value engine. c.a(key, computed) = auto item (override wins); c.man(key) = typed item; c.set(key, v) = formula.
-export function makeCalc(form) {
+// round: how each line is rounded. The quarterly income tax forms use whole pesos (roundPeso).
+export function makeCalc(form, round = round2) {
   const ov = (form && form.overrides) || {};
   const m = (form && form.m) || {};
   const auto = {}, v = {};
@@ -161,9 +165,9 @@ export function makeCalc(form) {
     overridden: (k) => has(k),
     m: (k) => num(m[k]),
     t: (k, dflt = "") => (m[k] === undefined || m[k] === null || m[k] === "" ? dflt : m[k]),
-    a: (k, computed) => { const cv = round2(num(computed)); auto[k] = cv; v[k] = has(k) ? round2(num(ov[k])) : cv; return v[k]; },
-    man: (k) => { v[k] = round2(num(m[k])); return v[k]; },
-    set: (k, val) => { v[k] = round2(num(val)); return v[k]; },
+    a: (k, computed) => { const cv = round(num(computed)); auto[k] = cv; v[k] = has(k) ? round(num(ov[k])) : cv; return v[k]; },
+    man: (k) => { v[k] = round(num(m[k])); return v[k]; },
+    set: (k, val) => { v[k] = round(num(val)); return v[k]; },
   };
 }
 
