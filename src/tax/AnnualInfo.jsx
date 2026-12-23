@@ -5,23 +5,25 @@
 //   1604-E reads the saved 1601-EQ returns and the EWT source rows the QAP / EWT Schedule use.
 // No DAT generator yet: the official files come from the BIR Alphalist Data Entry and Validation Module.
 import React, { useMemo, useState } from "react";
-import { FileText, ChevronDown, Plus, FileDown } from "lucide-react";
+import { FileText, ChevronDown, Plus, FileDown, Pencil, Undo2 } from "lucide-react";
 import {
   SectionHeader, getAvailableYears, MONTHS, num, round2, fmtPlain, fmtParen, uid, DelBtn, Field, NumberField, SearchBar,
   computeEwtSchedule, ewtSourceRows, buildQapRows, atcKey, inRange, normalizeTin, renderAlphalistSchedulePdf, loadJsPDF,
-  withTimeout, reliefFormatTIN, reliefPadBranch, computeEmployeeRow, useReportExport, todayFileStamp, ITR_LINES, parseAppDate,
+  withTimeout, reliefFormatTIN, reliefPadBranch, computeEmployeeRow, useReportExport, todayFileStamp, ITR_LINES, parseAppDate, toMDY,
 } from "../BookkeepingApp";
 import * as XLSX from "xlsx";
 import {
   TaxStyle, makeCalc, useReturn, FormSection, ReturnStatusBar, BackgroundBlock, CompanyPrereqWarning, Declaration, companyInfo,
   monthKey, quarterKey, sectionBlock, infoBlock, signatureBlock, useWorksheetExport, WorksheetButtons, ExportStatus,
-  YearSelect, Notice, ReconStrip, SubTabs, AttachmentChecklist, attachCount, graduatedTax, PAYMENT_ROWS,
-  paymentTotal, mdy, WORKSHEET_NOTE,
+  YearSelect, Notice, ReconStrip, SubTabs, AttachmentChecklist, graduatedTax, PAYMENT_ROWS,
+  paymentTotal, mdy, WORKSHEET_NOTE, AutoAmount,
 } from "./shared";
 import { compute1601c } from "./Form1601C";
 import { figuresOf, paidOnEarlierFilings, penaltiesOnEarlierFilings } from "./filed1601c";
 import { compLimits } from "./salary";
-import { compute1601eq, ewtByAtcForQuarter, remitted0619e } from "./EwtReturns";
+import { compute1601eq, ewtByAtcForQuarter, remitted0619e, goTo, EbirButton } from "./EwtReturns";
+import { EbirModal } from "./EbirModal";
+import { ebir1604c, ebir1604e, FIRST_YEAR } from "./ebir1604";
 import { employeeDisplayName, formatEmployeeTin, isMweRecord, employedDuring } from "./EmployeesRecord";
 
 const PREREQ = [["tin", "TIN"], ["rdo", "RDO Code"], ["address", "Registered Address"], ["zipCode", "ZIP"], ["contactNumber", "Contact Number"], ["email", "Email Address"], ["withholdingCategory", "Category of Withholding Agent"], ["topWithholdingAgent", "Top Withholding Agent"]];
@@ -35,6 +37,64 @@ function firstPayment(form) {
   const row = PAYMENT_ROWS.map(([k]) => p[k] || {}).find((r) => num(r.amount)) || {};
   return { date: row.date || form.dateFiled || "", bank: row.bank || "", ref: (form.ror || {}).refNo || row.number || form.filedRef || "" };
 }
+
+/* ============================== REMITTANCE TABLES ============================== */
+
+// Rows of a summary of remittances: figures from the source returns, unless typed over. Typed amounts are in
+// form.overrides, typed text in form.rem (null = back to the source; "" = left blank on purpose).
+// Nothing remitted = no date, bank or number.
+const REM_TEXT = ["date", "bank", "ref"];
+export function remitRows(c, form, src, pre, hasAdj) {
+  const typed = form.rem || {};
+  return src.map((r, i) => {
+    const id = pre + (i + 1);
+    const taxes = c.a(`${id}tax`, r.taxes), adj = hasAdj ? c.a(`${id}adj`, r.adj) : 0, penalties = c.a(`${id}pen`, r.penalties);
+    const total = c.set(`${id}total`, taxes + adj + penalties), none = !taxes && !adj && !penalties;
+    const auto = { date: none ? "" : /^\d{2}\/\d{2}\/\d{4}$/.test(r.date) ? r.date : toMDY(r.date), bank: none ? "" : r.bank || "", ref: none ? "" : String(r.ref || "") };
+    const text = Object.fromEntries(REM_TEXT.map((k) => [k, typed[`${id}_${k}`] ?? auto[k]]));
+    const isTyped = ["tax", "adj", "pen"].some((k) => c.overridden(id + k)) || REM_TEXT.some((k) => typed[`${id}_${k}`] != null);
+    return { ...r, id, taxes, adj, penalties, total, ...text, auto, typed: isTyped };
+  });
+}
+const remSum = (rows, k) => round2(rows.reduce((s, r) => s + r[k], 0));
+const remHead = (first, ref, hasAdj) => [first, "Date of Remittance", "Drawee Bank / Agency", ref, "Taxes Withheld", ...(hasAdj ? ["Adjustment"] : []), "Penalties", "Total Amount Remitted"];
+const remTable = (title, rows, first, ref, hasAdj, extra = {}) => ({
+  type: "table", title, head: remHead(first, ref, hasAdj),
+  body: rows.map((r) => [r.label + (r.missing || r.filed || r.manual ? "" : " (draft)"), r.date, r.bank, r.ref, r.taxes, ...(hasAdj ? [r.adj] : []), r.penalties, r.total]),
+  foot: ["TOTAL", "", "", "", remSum(rows, "taxes"), ...(hasAdj ? [remSum(rows, "adj")] : []), remSum(rows, "penalties"), remSum(rows, "total")],
+  numCols: hasAdj ? [4, 5, 6, 7] : [4, 5, 6], ...extra,
+});
+
+function RemText({ rt, row, k, open, label }) {
+  const [editing, setEditing] = useState(false);
+  const key = `${row.id}_${k}`, isTyped = (rt.form.rem || {})[key] != null;
+  const set = (v) => rt.update((cur) => ({ ...cur, rem: { ...(cur.rem || {}), [key]: v } }));
+  if (open) return <Field type={k === "date" ? "date" : "text"} value={row[k]} onChange={set} />;
+  if (!editing && !isTyped) return <div className="tx-auto" style={{ justifyContent: "space-between" }}><span>{row[k]}</span><button className="tx-icon-btn" title={`Type the ${label}`} onClick={() => setEditing(true)}><Pencil size={11} /></button></div>;
+  return <div className="tx-auto ovr"><Field type={k === "date" ? "date" : "text"} value={row[k]} onChange={set} />
+    <button className="tx-icon-btn" title={`Reset to ${row.auto[k] || "blank"}`} onClick={() => { set(null); setEditing(false); }}><Undo2 size={12} /></button></div>;
+}
+
+function RemittanceTable({ rows, calc, rt, first, refLabel, hasAdj, missingText, open }) {
+  const amount = (r, k, src) => (open ? <NumberField value={calc.v[r.id + k]} onChange={(v) => rt.setOverride(r.id + k, v)} align="right" /> : <AutoAmount calc={calc} rt={rt} k={r.id + k} src={src} />);
+  return (
+    <div className="table-scroll">
+      <table className="ledger-table tx-table">
+        <thead><tr>{remHead(first, refLabel, hasAdj).map((h, i) => <th key={h} className={i > 3 ? "num-head" : undefined}>{h}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id}><td>{r.label}{!r.missing && !r.filed && !r.manual && <span className="tx-pill warn">Draft</span>}{r.missing && <div className="tx-line-note tx-amber">{missingText}</div>}</td>
+              <td style={{ minWidth: 126 }}><RemText rt={rt} row={r} k="date" open={open} label="date" /></td><td style={{ minWidth: 130 }}><RemText rt={rt} row={r} k="bank" open={open} label="bank or agency" /></td><td style={{ minWidth: 126 }}><RemText rt={rt} row={r} k="ref" open={open} label="number" /></td>
+              <td className="num">{amount(r, "tax", r.src)}</td>{hasAdj && <td className="num">{amount(r, "adj", "1601-C item 26")}</td>}
+              <td className="num">{amount(r, "pen", r.srcPen)}</td><td className="num">{fmtParen(r.total)}</td></tr>
+          ))}
+        </tbody>
+        <tfoot><tr><td colSpan={4} className="totals-label">Total</td>{["taxes", ...(hasAdj ? ["adj"] : []), "penalties", "total"].map((k) => <td key={k} className="num">{fmtParen(remSum(rows, k))}</td>)}</tr></tfoot>
+      </table>
+    </div>
+  );
+}
+const OldYear = ({ year, form }) => (year < FIRST_YEAR ? <Notice>For {year}, eBIRForms needs the older {form}. Haki creates the file for {FIRST_YEAR} onwards.</Notice> : null);
 
 /* ============================== 1604-C ============================== */
 
@@ -94,25 +154,27 @@ export function buildCompAlphalist(data, year) {
 export function compRemittances(data, year) {
   return MONTHS.map((mName, m) => {
     const f = (data.form1601c || {})[monthKey(year, m)];
-    if (!f) return { month: mName, missing: true };
+    if (!f) return { label: mName, missing: true, taxes: 0, adj: 0, penalties: 0 };
     // As filed, so a later correction counts once, through the month that adjusts it.
     const v = figuresOf(f), prior = f.priorFilings || [];
     const own = firstPayment(f), p = own.date || !prior.length ? own : firstPayment(prior[prior.length - 1]);
     const paid = paymentTotal(f);
-    return { month: mName, filed: !!f.filed, date: p.date, bank: p.bank, ref: p.ref, taxes: num(v.i25), adj: num(v.i26), penalties: round2(num(v.i35) + penaltiesOnEarlierFilings(f)),
-      total: round2((paid || num(v.i27) - num(v.i28) + num(v.i35)) + paidOnEarlierFilings(f)) };
+    // What was recorded as paid, to compare with the row's total. Null if no payment is recorded.
+    const recorded = paid || prior.some((x) => paymentTotal(x)) ? round2((paid || num(v.i27) - num(v.i28) + num(v.i35)) + paidOnEarlierFilings(f)) : null;
+    return { label: mName, filed: !!f.filed, date: p.date, bank: p.bank, ref: p.ref, taxes: num(v.i25), adj: num(v.i26), penalties: round2(num(v.i35) + penaltiesOnEarlierFilings(f)), recorded, src: "1601-C item 25", srcPen: "1601-C item 35, including earlier filings" };
   });
 }
 
-function compute1604c(form, rem, alpha) {
+export function compute1604c(form, rem, alpha) {
   const c = makeCalc(form);
-  const sum = (k) => round2(rem.reduce((s, r) => s + num(r[k]), 0));
-  c.set("p2_taxes", sum("taxes")); c.set("p2_adj", sum("adj")); c.set("p2_pen", sum("penalties")); c.set("p2_total", sum("total"));
+  const rows = c.rows = remitRows(c, form, rem, "r", true);
+  c.set("p2_taxes", remSum(rows, "taxes")); c.set("p2_adj", remSum(rows, "adj")); c.set("p2_pen", remSum(rows, "penalties")); c.set("p2_total", remSum(rows, "total"));
   const all = alpha.all;
   c.set("p3_count", alpha.sched1.length); c.set("p3_mwe", alpha.sched2.length);
   c.set("p3_taxable", round2(all.reduce((s, r) => s + r.taxable, 0)));
   c.set("p3_adjusted", round2(all.reduce((s, r) => s + r.withheldAsAdjusted, 0)));
-  c.a("i12", Math.max(0, round2(c.v.p2_total - c.v.p2_pen - c.v.p3_adjusted)));
+  c.a("i12", 0); // zero unless typed; the computed figure is only a guide
+  c.set("i12calc", Math.max(0, round2(c.v.p2_total - c.v.p2_pen - c.v.p3_adjusted)));
   return c;
 }
 
@@ -127,14 +189,15 @@ function sections1604c(c, info) {
     header: { title: "Header (items 1 to 3)", lines: [
       { no: "1", label: "For the Year", k: "_y", t: "ro", text: String(info.year) },
       { no: "2", label: "Amended Return?", k: "amended", t: "yesno", dflt: "No" },
-      { no: "3", label: "Number of Sheet/s Attached", k: "sheetsAttached", t: "int", dflt: String(info.attachCount) },
+      { no: "3", label: "Number of Sheet/s Attached", k: "sheetsAttached", t: "int", dflt: "0" },
       { no: "", label: "Nil return (registered withholding agent with no withholding this year — still file)", k: "nil", t: "yesno", dflt: info.nilDefault },
     ]},
     part1x: { title: "Part I (items 11 to 13)", lines: [
       { no: "11", label: "Were there any refunds of over-withheld tax released to employees after the year-end adjustment?", k: "refunds", t: "yesno", dflt: "No" },
       { no: "11A", label: "If yes, date of refund", k: "refundDate", t: "date", hide: c.t("refunds") !== "Yes" },
-      { no: "12", label: "Total amount of over-remittance on tax withheld from compensation", k: "i12", t: "auto", src: "Total remitted per the 1601-Cs (less penalties) over the alphalist's tax withheld as adjusted" },
-      { no: "13", label: "Month of first crediting of the over-remittance", k: "i13Month", t: "select", opts: MONTHS.map((m) => `${m} ${info.year + 1}`), hide: !(c.v.i12 > 0) },
+      { no: "12", label: "Total amount of over-remittance on tax withheld from compensation", k: "i12", t: "auto", src: "Zero unless typed",
+        note: `Haki computes ${fmtPlain(c.v.i12calc)}: Part II remittances less penalties, over the alphalist's tax withheld as adjusted. It is too high if a 1601-C has no employee details.` },
+      { no: "13", label: "Month of first crediting of the over-remittance", k: "i13Month", t: "select", opts: MONTHS.map((m) => `${m} ${info.year + 1}`), hide: !c.v.i12 },
     ]},
     part3: { title: "Part III – Alphalist summary (confirm item numbers on your copy)", lines: [
       { no: "", label: "Number of employees (Schedule 1)", k: "_cnt", t: "ro", text: String(c.v.p3_count) },
@@ -277,11 +340,10 @@ function Form1604C({ data, setData, postings, onNavigate, year, selectors }) {
   const calc = useMemo(() => compute1604c(rt.form, rem, alpha), [rt.form, rem, alpha]);
   const [aTab, setATab] = useState("s1");
   const [search, setSearch] = useState("");
-  const nilDefault = rem.every((r) => r.missing || !num(r.taxes)) ? "Yes" : "No";
-  const info = { year, attachCount: attachCount(rt.form, ATTACH_1604C), nilDefault };
+  const [ebir, setEbir] = useState(false);
+  const nilDefault = calc.rows.every((r) => !r.taxes) ? "Yes" : "No";
+  const info = { year, nilDefault };
   const secs = sections1604c(calc, info);
-  const remBody = rem.map((r) => (r.missing ? [r.month, "", "", "", 0, 0, 0, 0] : [r.month + (r.filed ? "" : " (draft)"), r.date, r.bank, r.ref, r.taxes, r.adj, r.penalties, r.total]));
-  const remFoot = ["TOTAL", "", "", "", calc.v.p2_taxes, calc.v.p2_adj, calc.v.p2_pen, calc.v.p2_total];
   const salaryAccts = (data.coa || []).filter((a) => a.type === "Expense" && a.itrLine === ITR_LINES[12]);
   const glSalaries = round2((postings || []).filter((p) => salaryAccts.some((a) => a.code === p.code) && inRange(p.date, new Date(year, 0, 1), new Date(year, 11, 31))).reduce((s, p) => s + p.debit - p.credit, 0));
   const whtAcct = findCompWhtAccount(data.coa);
@@ -294,7 +356,7 @@ function Form1604C({ data, setData, postings, onNavigate, year, selectors }) {
     title: "BIR Form No. 1604-C — Annual Information Return of Income Taxes Withheld on Compensation", version: "January 2018 (ENCS)", formNo: "1604-C",
     period: `For the year ${year}`, company: info0,
     blocks: [sectionBlock(secs.header, calc, rt.form), infoBlock("Part I – Background Information", bgInfo(info0)), sectionBlock(secs.part1x, calc, rt.form),
-      { type: "table", title: "Part II – Summary of Remittances per BIR Form No. 1601-C", head: ["Month", "Date of Remittance", "Drawee Bank / Agency", "ROR / Check No.", "Taxes Withheld", "Adjustment", "Penalties", "Total Amount Remitted"], body: remBody, foot: remFoot, numCols: [4, 5, 6, 7] },
+      remTable("Part II – Summary of Remittances per BIR Form No. 1601-C", calc.rows, "Month", "TRA / eROR / eAR No.", true),
       sectionBlock(secs.part3, calc, rt.form),
       { type: "table", title: "Schedule 1 – Alphalist of Employees", sheet: "Schedule 1", head: S1_HEAD, body: alpha.sched1.map(s1Row), numCols: S1_NUM, landscape: true, small: true },
       { type: "table", title: "Schedule 2 – Alphalist of Minimum Wage Earners", sheet: "Schedule 2 MWE", head: S2_HEAD, body: alpha.sched2.map(s2Row), numCols: S2_NUM, landscape: true, small: true }],
@@ -302,31 +364,23 @@ function Form1604C({ data, setData, postings, onNavigate, year, selectors }) {
   }));
 
   return (<>
-    <div className="io-toolbar" style={{ justifyContent: "flex-end", marginBottom: 8 }}><WorksheetButtons hook={exp} /></div>
+    <div className="io-toolbar" style={{ justifyContent: "flex-end", marginBottom: 8 }}><EbirButton onClick={() => setEbir(true)} /><WorksheetButtons hook={exp} /></div>
+    {ebir && <EbirModal formName="1604-C" version="1604C" period={String(year)} result={ebir1604c({ data, calc, year })}
+      amended={calc.t("amended") === "Yes"} amendNo={calc.t("amendNo", 1)} onAmendNo={(v) => rt.setM("amendNo", v)} onClose={() => setEbir(false)}
+      onGo={(p) => { setEbir(false); p === "company" ? onNavigate(p) : setTimeout(() => goTo(p), 60); }} />}
     <ExportStatus status={exp.status} />
     <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={PREREQ} />
+    <OldYear year={year} form="1604-CF" />
     <ReturnStatusBar rt={rt} dueDefault={new Date(year + 1, 0, 31)} dueNote="January 31 of the following year · verify weekends / holidays / eFPS">{selectors}</ReturnStatusBar>
     {calc.t("nil", nilDefault) === "Yes" && <Notice tone="info">Nil return: no taxes withheld on compensation this year. A registered withholding agent still files the 1604-C.</Notice>}
     {calc.t("amended") === "Yes" && <Notice>Amended return: re-key the corrected figures; the previously filed lines apply.</Notice>}
-    <FormSection section={secs.header} calc={calc} rt={rt} />
+    <div id="a16-header"><FormSection section={secs.header} calc={calc} rt={rt} /></div>
     <BackgroundBlock items={bgInfo(info0)} onNavigate={onNavigate} />
-    <FormSection section={secs.part1x} calc={calc} rt={rt} />
-    <div className="tx-card">
-      <div className="tx-card-head"><span>Part II – Summary of Remittances per BIR Form No. 1601-C (confirm item numbers)</span><button className="tx-link" onClick={() => onNavigate("form1601c")}>Open 1601-C</button></div>
-      <div className="table-scroll">
-        <table className="ledger-table tx-table">
-          <thead><tr><th>Month</th><th>Date of Remittance</th><th>Drawee Bank / Agency</th><th>ROR / Check No.</th><th className="num-head">Taxes Withheld</th><th className="num-head">Adjustment</th><th className="num-head">Penalties</th><th className="num-head">Total Amount Remitted</th></tr></thead>
-          <tbody>
-            {rem.map((r) => r.missing ? (
-              <tr key={r.month}><td>{r.month}</td><td colSpan={7} className="tx-amber">No 1601-C saved for this month</td></tr>
-            ) : (
-              <tr key={r.month}><td>{r.month}{!r.filed && <span className="tx-pill warn">Draft</span>}</td><td>{r.date}</td><td>{r.bank}</td><td>{r.ref}</td>
-                <td className="num">{fmtPlain(r.taxes)}</td><td className="num">{fmtParen(r.adj)}</td><td className="num">{fmtPlain(r.penalties)}</td><td className="num">{fmtPlain(r.total)}</td></tr>
-            ))}
-          </tbody>
-          <tfoot><tr><td colSpan={4} className="totals-label">Total</td><td className="num">{fmtPlain(calc.v.p2_taxes)}</td><td className="num">{fmtParen(calc.v.p2_adj)}</td><td className="num">{fmtPlain(calc.v.p2_pen)}</td><td className="num">{fmtPlain(calc.v.p2_total)}</td></tr></tfoot>
-        </table>
-      </div>
+    <div id="a16-part1"><FormSection section={secs.part1x} calc={calc} rt={rt} /></div>
+    <div className="tx-card" id="a16-part2">
+      <div className="tx-card-head"><span>Part II – Summary of Remittances per BIR Form No. 1601-C</span><button className="tx-link" onClick={() => onNavigate("form1601c")}>Open 1601-C</button></div>
+      <div className="tx-note">From the year's 1601-Cs. Total is taxes withheld + adjustment + penalties. Use the pencil to type over a figure.</div>
+      <RemittanceTable rows={calc.rows} calc={calc} rt={rt} first="Month" refLabel="TRA / eROR / eAR No." hasAdj missingText="No 1601-C saved" />
     </div>
     <div className="tx-card">
       <div className="tx-card-head">
@@ -351,7 +405,7 @@ function Form1604C({ data, setData, postings, onNavigate, year, selectors }) {
       { label: `Alphalist gross compensation vs GL salaries (accounts mapped to "13 Salaries, wages and allowances")`, a: allGross, b: glSalaries, info: "salaries in the GL may include amounts outside the 1601-C (accruals, non-employees)" },
       { label: whtAcct ? `1601-C twelve months vs GL ${whtAcct.code} ${whtAcct.name} (credits)` : "1601-C twelve months vs GL withholding tax on compensation payable (no such account in the Chart of Accounts)", a: calc.v.p2_taxes, b: glWht },
     ]} causes="1601-C returns not saved or not marked Filed, manual General Journal entries, or employees missing from the 1601-C lines." />
-    <AttachmentChecklist rt={rt} items={ATTACH_1604C} title="Attachment checklist (feeds item 3)" onOpen={onNavigate} />
+    <AttachmentChecklist rt={rt} items={ATTACH_1604C} title="Attachment checklist " onOpen={onNavigate} />
     <Declaration data={data} rt={rt} />
     <div className="rc-warn">Penalty for not filing is ₱1,000 per failure, up to ₱25,000 a year. Surcharge, interest and compromise are manual (not computed).</div>
   </>);
@@ -397,21 +451,29 @@ function exemptSuggestions(data, year, existing) {
   }).filter((x) => x.amount > 0 && !have.has(normalizeTin(x.tin) || String(x.name || "").toLowerCase()));
 }
 
-function eqRemittances(data, year) {
+export function eqRemittances(data, year) {
   return [1, 2, 3, 4].map((q) => {
     const f = (data.form1601eq || {})[quarterKey(year, q)];
-    if (!f) return { q, missing: true };
+    if (!f) return { label: QN[q - 1], q, missing: true, taxes: 0, penalties: 0 };
     const atcRows = ewtByAtcForQuarter(data, year, q);
     const m1i = (q - 1) * 3;
     const net = (mi) => remitted0619e(data, year, mi) || 0;
     const c = compute1601eq(f, atcRows, net(m1i), net(m1i + 1), 0);
     const p = firstPayment(f);
-    return { q, filed: !!f.filed, date: p.date, bank: p.bank, ref: p.ref, taxes: c.v.i19, penalties: c.v.i30 };
+    return { label: QN[q - 1], src: "1601-EQ item 19", srcPen: "1601-EQ item 29", q, filed: !!f.filed, date: p.date, bank: p.bank, ref: p.ref, taxes: c.v.i19, penalties: c.v.i30 };
   });
 }
 
 const ATTACH_1604E = [["ackPayees", "Proof of submission: Alphalist of Payees (\"Validation Successful\" / acknowledgement receipt)"], ["auth", "Authorization letter (if filed by a representative)"]];
 const QN = ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"];
+const blankMonths = () => MONTHS.map((label) => ({ label, manual: true, taxes: 0, penalties: 0 }));
+// c.rows = Schedule 1 (1601-EQ), c.rows2 = Schedule 2 (1606, typed).
+export function compute1604e(form, rem) {
+  const c = makeCalc(form);
+  c.rows = remitRows(c, form, rem, "q", false);
+  c.rows2 = remitRows(c, form, blankMonths(), "s", false);
+  return c;
+}
 
 function Form1604E({ data, setData, postings, onNavigate, year, selectors }) {
   const info0 = companyInfo(data);
@@ -422,8 +484,12 @@ function Form1604E({ data, setData, postings, onNavigate, year, selectors }) {
   const [monthly, setMonthly] = useState(false);
   const [search, setSearch] = useState("");
   const adj = form.adj || {};
-  const remRows = rem.map((r) => (r.missing ? r : { ...r, adj: num(adj[r.q]), total: round2(r.taxes + num(adj[r.q]) + r.penalties) }));
-  const tot = (k) => round2(remRows.reduce((s, r) => s + num(r[k]), 0));
+  const oldAdj = [1, 2, 3, 4].filter((q) => num(adj[q])); // typed before the column was removed
+  const calc = useMemo(() => compute1604e(form, rem), [form, rem]);
+  const [ebir, setEbir] = useState(false);
+  const [s2, setS2] = useState(null);
+  const s2Used = calc.rows2.some((r) => r.typed && (r.total || r.date || r.bank || r.ref)), s2Open = s2 ?? s2Used;
+  const tot = (k) => remSum(calc.rows, k), gap = calc.rows.some((r) => r.missing && !r.typed);
   const alphaTax = round2(alpha.rows.reduce((s, r) => s + r.tax, 0));
   const alphaBase = round2(alpha.rows.reduce((s, r) => s + r.base, 0));
   const sched = useMemo(() => computeEwtSchedule(data, year), [data.purchases, data.disbursements, data.atc, data.ewtSchedule, year]);
@@ -432,11 +498,10 @@ function Form1604E({ data, setData, postings, onNavigate, year, selectors }) {
   const exemptRows = form.exemptRows || [];
   const sugg = exemptSuggestions(data, year, exemptRows);
   const setExempt = (rows) => rt.patch({ exemptRows: rows });
-  const calc = useMemo(() => makeCalc(form), [form]);
   const header = { title: "Header (items 1 to 3)", lines: [
     { no: "1", label: "For the Year", k: "_y", t: "ro", text: String(year) },
     { no: "2", label: "Amended Return?", k: "amended", t: "yesno", dflt: "No" },
-    { no: "3", label: "Number of Sheet/s Attached", k: "sheetsAttached", t: "int", dflt: String(attachCount(form, ATTACH_1604E)) },
+    { no: "3", label: "Number of Sheet/s Attached", k: "sheetsAttached", t: "int", dflt: "0" },
     { no: "", label: "Nil return (registered withholding agent with no withholding this year — still file)", k: "nil", t: "yesno", dflt: alpha.rows.length ? "No" : "Yes" },
   ]};
   const shown = alpha.rows.filter((r) => !search || `${r.corp} ${r.ind} ${r.tin} ${r.atc}`.toLowerCase().includes(search.toLowerCase()));
@@ -472,9 +537,8 @@ function Form1604E({ data, setData, postings, onNavigate, year, selectors }) {
     title: "BIR Form No. 1604-E — Annual Information Return of Creditable Income Taxes Withheld (Expanded) / Income Payments Exempt from Withholding Tax", version: "January 2018 (ENCS)", formNo: "1604-E",
     period: `For the year ${year}`, company: info0,
     blocks: [sectionBlock(header, calc, form), infoBlock("Part I – Background Information", bgInfo(info0)),
-      { type: "table", title: "Part II – Schedule 1: Summary of Remittances per BIR Form No. 1601-EQ", head: ["Quarter", "Date of Remittance", "Drawee Bank / Agency", "ROR No.", "Taxes Withheld", "Adjustment", "Penalties", "Total Amount Remitted"],
-        body: remRows.map((r) => (r.missing ? [QN[r.q - 1], "no 1601-EQ saved", "", "", 0, 0, 0, 0] : [QN[r.q - 1] + (r.filed ? "" : " (draft)"), r.date, r.bank, r.ref, r.taxes, r.adj, r.penalties, r.total])),
-        foot: ["TOTAL", "", "", "", tot("taxes"), tot("adj"), tot("penalties"), tot("total")], numCols: [4, 5, 6, 7] },
+      remTable("Part II – Schedule 1: Summary of Remittances per BIR Form No. 1601-EQ", calc.rows, "Quarter", "TRA / eROR / eAR No.", false),
+      remTable("Part II – Schedule 2: Summary of Remittances per BIR Form No. 1606", calc.rows2, "Month", "TRA / eROR / eAR No.", false),
       { type: "table", title: "Alphalist of Payees Subject to Creditable (Expanded) Withholding Tax", sheet: "Payees EWT", landscape: true, small: true, head: ["Seq", "TIN", "Corporation", "Individual", "ATC", "Income Payment", "Tax Rate (%)", "Tax Withheld"],
         body: alpha.rows.map((r, i) => [i + 1, r.tin ? `${reliefFormatTIN(r.tin.slice(0, 9))}-${reliefPadBranch(r.branch)}` : "— no TIN —", r.corp, r.ind, r.atc, r.base, r.ratePct, r.tax]), foot: ["", "", "TOTAL", "", "", alphaBase, "", alphaTax], numCols: [5, 7] },
       { type: "table", title: "Alphalist of Payees of Income Payments Exempt from Withholding Tax", sheet: "Exempt Payees", head: ["Seq", "TIN", "Name of Payee", "Amount of Income Payment"],
@@ -483,33 +547,27 @@ function Form1604E({ data, setData, postings, onNavigate, year, selectors }) {
   }));
 
   return (<>
-    <div className="io-toolbar" style={{ justifyContent: "flex-end", marginBottom: 8 }}><WorksheetButtons hook={exp} /></div>
+    <div className="io-toolbar" style={{ justifyContent: "flex-end", marginBottom: 8 }}><EbirButton onClick={() => setEbir(true)} /><WorksheetButtons hook={exp} /></div>
+    {ebir && <EbirModal formName="1604-E" version="1604Ev2018" period={String(year)} result={ebir1604e({ data, calc, year, alphaTax, oldAdj })}
+      amended={calc.t("amended") === "Yes"} amendNo={calc.t("amendNo", 1)} onAmendNo={(v) => rt.setM("amendNo", v)} onClose={() => setEbir(false)}
+      onGo={(p) => { setEbir(false); if (p === "a16-s2") setS2(true); p === "company" ? onNavigate(p) : setTimeout(() => goTo(p), 60); }} />}
     <ExportStatus status={exp.status} />
     <CompanyPrereqWarning data={data} onNavigate={onNavigate} fields={PREREQ} />
+    <OldYear year={year} form="1604-E" />
     <ReturnStatusBar rt={rt} dueDefault={new Date(year + 1, 2, 1)} dueNote="March 1 of the following year · verify weekends / holidays / eFPS">{selectors}</ReturnStatusBar>
     {calc.t("nil", alpha.rows.length ? "No" : "Yes") === "Yes" && <Notice tone="info">Nil return: no expanded withholding this year. A registered withholding agent still files the 1604-E.</Notice>}
-    <FormSection section={header} calc={calc} rt={rt} />
-    <BackgroundBlock items={bgInfo(info0)} onNavigate={onNavigate}>
-      <div className="tx-note">Confirm whether your copy of the 1604-E Part I also asks the over-remittance questions (items 11 to 13 on the 1604-C).</div>
-    </BackgroundBlock>
-    <div className="tx-card">
+    <div id="a16-header"><FormSection section={header} calc={calc} rt={rt} /></div>
+    <BackgroundBlock items={bgInfo(info0)} onNavigate={onNavigate} />
+    <div className="tx-card" id="a16-s1">
       <div className="tx-card-head"><span>Part II – Schedule 1: Summary of Remittances per BIR Form No. 1601-EQ</span><button className="tx-link" onClick={() => onNavigate("ewtreturns")}>Open 0619-E / 1601-EQ</button></div>
-      <div className="tx-note">Quarterly remittances only (the revised form no longer lists the monthly 0619-E payments).</div>
-      <div className="table-scroll">
-        <table className="ledger-table tx-table">
-          <thead><tr><th>Quarter</th><th>Date of Remittance</th><th>Drawee Bank / Agency</th><th>ROR No.</th><th className="num-head">Taxes Withheld (item 19)</th><th className="num-head">Adjustment</th><th className="num-head">Penalties</th><th className="num-head">Total Amount Remitted</th></tr></thead>
-          <tbody>
-            {remRows.map((r) => r.missing ? (
-              <tr key={r.q}><td>{QN[r.q - 1]}</td><td colSpan={7} className="tx-amber">No 1601-EQ saved for this quarter (the alphalist is still built)</td></tr>
-            ) : (
-              <tr key={r.q}><td>{QN[r.q - 1]}{!r.filed && <span className="tx-pill warn">Draft</span>}</td><td>{r.date}</td><td>{r.bank}</td><td>{r.ref}</td>
-                <td className="num">{fmtPlain(r.taxes)}</td><td style={{ width: 140 }}><NumberField value={adj[r.q]} onChange={(v) => rt.patch({ adj: { ...adj, [r.q]: v } })} align="right" /></td>
-                <td className="num">{fmtPlain(r.penalties)}</td><td className="num">{fmtPlain(r.total)}</td></tr>
-            ))}
-          </tbody>
-          <tfoot><tr><td colSpan={4} className="totals-label">Total</td><td className="num">{fmtPlain(tot("taxes"))}</td><td className="num">{fmtParen(tot("adj"))}</td><td className="num">{fmtPlain(tot("penalties"))}</td><td className="num">{fmtPlain(tot("total"))}</td></tr></tfoot>
-        </table>
-      </div>
+      <div className="tx-note">Quarterly remittances only (the revised form no longer lists the monthly 0619-E payments). Taxes withheld is item 19, the total for the quarter.</div>
+      {oldAdj.length > 0 && <Notice>The form has no Adjustment column, so it was removed. You typed {oldAdj.map((q) => `${fmtParen(num(adj[q]))} for the ${QN[q - 1]}`).join(", ")} before. It isn't in the total or the file. If it belongs in taxes withheld or penalties, type it there.</Notice>}
+      <RemittanceTable rows={calc.rows} calc={calc} rt={rt} first="Quarter" refLabel="TRA / eROR / eAR No." missingText="No 1601-EQ saved" />
+    </div>
+    <div className="tx-card" id="a16-s2">
+      <div className="tx-card-head"><span>Part II – Schedule 2: Summary of Remittances per BIR Form No. 1606</span><button className="tx-link" onClick={() => setS2(!s2Open)}>{s2Open ? "Hide" : "Show"}</button></div>
+      <div className="tx-note">Tax withheld on the sale of real property. Haki has no 1606 return, so type the payments here. Total: {fmtPlain(remSum(calc.rows2, "total"))}.</div>
+      {s2Open && <RemittanceTable rows={calc.rows2} calc={calc} rt={rt} first="Month" refLabel="TRA / eROR / eAR No." open />}
     </div>
     {(alpha.badTin.length > 0 || alpha.dupNames.length > 0) && (
       <Notice tone="danger">
@@ -573,14 +631,14 @@ function Form1604E({ data, setData, postings, onNavigate, year, selectors }) {
       </div>
     </div>
     <ReconStrip title="1604-E check" colA="Alphalist" colB="Source" items={[
-      { label: "Alphalist tax withheld vs the four 1601-EQ item 19 totals", a: alphaTax, b: rem.some((r) => r.missing) ? null : tot("taxes"), info: rem.some((r) => r.missing) ? "" : undefined },
+      { label: "Alphalist tax withheld vs the four 1601-EQ item 19 totals", a: alphaTax, b: gap ? null : tot("taxes"), info: gap ? "" : undefined },
       { label: "Alphalist tax withheld vs EWT Schedule year total", a: alphaTax, b: round2(sched.total.totalEwt) },
       { label: "Alphalist tax withheld vs GL 2300 Withholding Taxes Expanded (credits)", a: alphaTax, b: gl2300 },
       { label: "Alphalist income payments vs QAP quarters (tax base)", a: alphaBase, b: qapBase },
       { label: "Payees with missing or invalid TIN", a: alpha.badTin.length, b: 0, aText: String(alpha.badTin.length), bText: "0" },
     ]} causes="ATCs missing an EWT Group, rows dated outside the year, manual General Journal entries, 1601-EQ returns not saved or not marked Filed, or suppliers missing a TIN." />
-    {rem.some((r) => r.missing) && <div className="tx-note">The comparison with the 1601-EQs is shown once all four quarters are saved.</div>}
-    <AttachmentChecklist rt={rt} items={ATTACH_1604E} title="Attachment checklist (feeds item 3)" />
+    {gap && <div className="tx-note">The comparison with the 1601-EQs is shown once all four quarters are saved.</div>}
+    <AttachmentChecklist rt={rt} items={ATTACH_1604E} title="Attachment checklist" />
     <Declaration data={data} rt={rt} />
   </>);
 }

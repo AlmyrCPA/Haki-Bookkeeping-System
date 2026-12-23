@@ -7,7 +7,8 @@ import { Notice } from "./shared";
 const PLACE = { company: "Open Company Details", "c16-sched": "Go to Schedule 1", "c16-header": "Go to the header", "c16-part2": "Go to Part II", "c16-employees": "Go to employees",
   "ewt-header": "Go to the header", "ewt-atc": "Go to the ATC rows", "ewt-part2": "Go to remittances", atc: "Open ATC Reference",
   "vat-header": "Go to the header", "vat-relief": "Go to Part I", "vat-part4": "Go to Part IV", "vat-part2": "Go to Part II", "vat-s1": "Go to Schedule 1", "vat-s2": "Go to Schedule 2", "vat-s3": "Go to Schedule 3", "vat-s4": "Go to Schedule 4",
-  "pt-header": "Go to the header", "pt-relief": "Go to Part I", "pt-s1": "Go to Schedule 1", "pt-part2": "Go to Part II" };
+  "pt-header": "Go to the header", "pt-relief": "Go to Part I", "pt-s1": "Go to Schedule 1", "pt-part2": "Go to Part II",
+  "a16-header": "Go to the header", "a16-part1": "Go to Part I", "a16-part2": "Go to Part II", "a16-s1": "Go to Schedule 1", "a16-s2": "Go to Schedule 2" };
 export function EbirModal({ result, formName = "1601-C", version = "1601Cv2018", period, amended, amendNo, onAmendNo, onGo, onClose }) {
   const overlay = useOverlayClose(onClose);
   const [done, setDone] = useState(null);
@@ -39,8 +40,8 @@ export function EbirModal({ result, formName = "1601-C", version = "1601Cv2018",
             {errors.length > 0 && <><p><strong>Fix {errors.length === 1 ? "this" : `these ${errors.length}`} first:</strong></p>
               <ul className="ebir-list">{errors.map((e) => <li key={e.text}>{e.text} {e.place && <button className="tx-link" onClick={() => onGo(e.place)}>{PLACE[e.place]}</button>}</li>)}</ul></>}
             {amended && <LabeledField label="Which amendment is this?"><Field type="select" options={[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ value: n, label: `Amendment ${n} (V${n})` }))} value={amendNo} onChange={(v) => onAmendNo(v || 1)} /></LabeledField>}
-            {draft && <><table className="ledger-table ebir-totals"><tbody>{draft.rows.map(([n, l, v]) => <tr key={n}><td>{n}</td><td>{l}</td><td className="num">{fmtParen(v)}</td></tr>)}</tbody></table>
-              <p className="tx-note" style={{ padding: "8px 0" }}>File name: <strong>{draft.filename}</strong>. Payment details and the tax agent are left blank, as in a new eBIRForms return.</p></>}
+            {draft && <><table className="ledger-table ebir-totals"><tbody>{draft.rows.map(([n, l, v]) => <tr key={n + l}><td>{n}</td><td>{l}</td><td className="num">{fmtParen(v)}</td></tr>)}</tbody></table>
+              <p className="tx-note" style={{ padding: "8px 0" }}>File name: <strong>{draft.filename}</strong>.{!formName.startsWith("1604") && " Payment details and the tax agent are left blank, as in a new eBIRForms return."}{formName.startsWith("1604") && " It has the return only. Submit the alphalist separately with its DAT file."}</p></>}
             {warnings.map((w) => <Notice key={w}>{w}</Notice>)}
           </>)}
         </div>
