@@ -17,7 +17,7 @@ import {
   useWorksheetExport, WorksheetButtons, ExportStatus, YearSelect, Notice, ReconStrip, graduatedTax, paymentTotal,
   addDays, mdy, EIGHT_PCT_LIMIT, taxTableFor, roundPeso,
 } from "./shared";
-import { incomeFigures, cwtInRange, mcitApplies } from "./incomeData";
+import { incomeFigures, cwtInRange, mcitApplies, mcitRate } from "./incomeData";
 import { EbirModal } from "./EbirModal";
 import { goTo, EbirButton } from "./EwtReturns";
 import { ebir1701q, ebir1702q, IND_ATC, atc1701q, CORP_ATC, corpAtc } from "./ebirIncome";
@@ -57,7 +57,7 @@ function prevPayments(data, store, year, q, build) {
   return r;
 }
 const notFiled = (data, store, year, q) => [1, 2, 3].filter((k) => k < q && !((data[store] || {})[quarterKey(year, k)] || {}).filed).map((k) => `${QN[k - 1]} quarter`);
-const WHOLE_PESOS = "Every line is rounded to whole pesos, as the form says: 49 centavos or less drop down, 50 or more round up. Totals add the rounded lines.";
+export const WHOLE_PESOS = "Every line is rounded to whole pesos, as the form says: 49 centavos or less drop down, 50 or more round up. Totals add the rounded lines.";
 
 /* ------------------------------ 1701Q ------------------------------ */
 
@@ -366,10 +366,10 @@ export function build1702q(data, postings, year, q) {
   c.set("s2_12", Math.max(0, c.v.s2_10) * atc.rate);           // item 11
   // Schedule 3, MCIT: total gross income by quarter. Only for the regular 20% and 25% rates.
   const mc0 = mcitApplies(c0, year), regular = atc.rate >= 0.2;
-  const mc = { ...mc0, applies: mc0.applies && regular, regular };
+  const mc = { ...mc0, applies: mc0.applies && regular, regular, rate: mcitRate(year, c0.fiscalYearEndMonth) };
   for (let k = 1; k <= 3; k++) k > q ? c.set(`s3_q${k}`, 0) : c.a(`s3_q${k}`, k === q ? c.v.s2_5 : gross[k - 1]);
   c.set("s3_3", c.v.s3_q1 + c.v.s3_q2 + c.v.s3_q3);            // item 4
-  c.set("s3_5", mc.applies ? Math.max(0, c.v.s3_3) * 0.02 : 0); // item 6, and Schedule 2 item 12
+  c.set("s3_5", mc.applies ? Math.max(0, c.v.s3_3) * mc.rate : 0); // item 6, and Schedule 2 item 12
   c.set("s2_13", Math.max(c.v.s2_12, c.v.s3_5));
   // Schedule 1, special rate (typed)
   ["1a", "1b", "2a", "2b", "4a", "4b", "6a", "6b", "8a", "8b", "12b"].forEach((k) => (special ? c.man(`s1_${k}`) : c.set(`s1_${k}`, 0)));
@@ -475,7 +475,7 @@ function sections1702q(b, info) {
     sched3: { title: "Schedule 3 – Minimum Corporate Income Tax (MCIT)", note: !mc.regular ? "MCIT isn't computed for the ATC you chose, because its rate is below 20%." : mc.known ? (mc.applies ? `MCIT applies from ${mc.firstYear} (4th taxable year after commencement). Confirm eligibility.` : `MCIT applies from the 4th taxable year after commencement (${mc.firstYear}); not applicable for ${info.year}.`) : "Year Business Started is blank in Company Details, so MCIT is shown as applicable. The eBIRForms file needs that year first.", lines: [
       ...[1, 2, 3].map((k) => ({ no: String(k), label: `Gross Income – Regular / Normal Rate – ${QN[k - 1]} Quarter`, k: `s3_q${k}`, t: k > info.q ? "calc" : "auto", src: k === info.q ? "Schedule 2 item 5 (total gross income, with other income)" : b.prevSrc })),
       { no: "4", label: "Total Gross Income (sum of items 1 to 3)", k: "s3_3", t: "calc", f: (r) => `${r("s3_q1")}+${r("s3_q2")}+${r("s3_q3")}` },
-      { no: "5", label: "MCIT Rate", k: "_mr", t: "ro", text: mc.applies ? "2%" : "0%" },
+      { no: "5", label: "MCIT Rate", k: "_mr", t: "ro", text: mc.applies ? `${round2(mc.rate * 100)}%` : "0%" },
       { no: "6", label: "Minimum Corporate Income Tax (item 4 × item 5) → Schedule 2 item 12", k: "s3_5", t: "calc", strong: true },
     ]},
     sched4: { title: "Schedule 4 – Tax Credits / Payments", lines: [

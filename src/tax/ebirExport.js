@@ -99,6 +99,13 @@ export function buildDraft(layouts, form, r) {
     }
   }
 
+  // 1702-RT: the name and address continue in the next field, as in real saves.
+  if (form === '1702RTv2018C') {
+    const n = up(T.name), a = up(T.address);
+    [0, 65, 130].forEach((at, i) => out.set(full(`txtPg1Pt1I8Name${i + 1}`), n.slice(at, at + 65)));
+    [[0, 100], [100, 162], [162, 224]].forEach(([from, to], i) => out.set(full(`txtPg1Pt1I9Address${i + 1}`), a.slice(from, to)));
+  }
+
   // Alphanumeric tax code rows
   const atcBlock = [], atcTicks = [];
   if (form === '1601EQ') {

@@ -10,7 +10,9 @@ const PLACE = { company: "Open Company Details", "c16-sched": "Go to Schedule 1"
   "pt-header": "Go to the header", "pt-relief": "Go to Part I", "pt-s1": "Go to Schedule 1", "pt-part2": "Go to Part II",
   "a16-header": "Go to the header", "a16-part1": "Go to Part I", "a16-part2": "Go to Part II", "a16-s1": "Go to Schedule 1", "a16-s2": "Go to Schedule 2",
   "iq-header": "Go to the header", "iq-part1": "Go to Part I", "iq-part2": "Go to Part II", "iq-part3": "Go to Part III", "iq-s1": "Go to Schedule 1", "iq-s2": "Go to Schedule 2", "iq-s3": "Go to Schedule 3", "iq-s4": "Go to Schedule 4",
-  "ii-election": "Go to tax rate and deduction", "ii-s1": "Go to Schedule I", "ii-s2": "Go to Schedule II", "ii-s3": "Go to Schedule III", "ii-s4": "Go to Schedule IV" };
+  "ii-election": "Go to tax rate and deduction", "ii-s1": "Go to Schedule I", "ii-s2": "Go to Schedule II", "ii-s3": "Go to Schedule III", "ii-s4": "Go to Schedule IV",
+  "an-header": "Go to the header", "an-election": "Go to type, ATC and tax rate", "an-part2": "Go to Part II", "an-s1": "Go to Schedule 1", "an-s2": "Go to Schedule 2", "an-s3": "Go to Schedule 3", "an-s5": "Go to Schedule 5", "an-s6": "Go to Schedule 6", "an-part6": "Go to Part VI", "an-part7": "Go to Part VII", "an-part9": "Go to Part IX",
+  "rt-header": "Go to the header", "rt-part2": "Go to Part II", "rt-part4": "Go to Part IV", "rt-s2": "Go to Schedule II", "rt-s3a": "Go to Schedule IIIA", "rt-s4": "Go to Schedule IV", "rt-s5": "Go to Schedule V" };
 export function EbirModal({ result, formName = "1601-C", version = "1601Cv2018", period, amended, amendNo, onAmendNo, onGo, onClose }) {
   const overlay = useOverlayClose(onClose);
   const [done, setDone] = useState(null);

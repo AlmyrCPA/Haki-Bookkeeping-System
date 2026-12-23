@@ -7,8 +7,8 @@ import { cents, common, finish, future, oneLine, peso } from "./ebirEwt";
 import { describe, badText } from "./ebirVat";
 import layouts from "./ebirLayouts.json";
 
-const fiscal = (i) => (Number(i.c.fiscalYearEndMonth) || 12) !== 12;
-const FISCAL = "This client's fiscal year doesn't end in December. Haki creates this file for calendar-year clients only, so encode the return in eBIRForms yourself.";
+export const fiscal = (i) => (Number(i.c.fiscalYearEndMonth) || 12) !== 12;
+export const FISCAL = "This client's fiscal year doesn't end in December. Haki creates this file for calendar-year clients only, so encode the return in eBIRForms yourself.";
 
 /* ------------------------------ ATCs ------------------------------ */
 
@@ -16,7 +16,7 @@ const FISCAL = "This client's fiscal year doesn't end in December. Haki creates 
 export const IND_ATC = [
   ["II012", "Business", "Graduated", "Business income, graduated rates"], ["II014", "Professional", "Graduated", "Income from profession, graduated rates"], ["II013", "Mixed income", "Graduated", "Mixed income, graduated rates"],
   ["II015", "Business", "8%", "Business income, 8% rate"], ["II017", "Professional", "8%", "Income from profession, 8% rate"], ["II016", "Mixed income", "8%", "Mixed income, 8% rate"]];
-const kindOf = (c) => (["Professional", "Mixed income"].includes(c.filerKind) ? c.filerKind : "Business");
+export const kindOf = (c) => (["Professional", "Mixed income"].includes(c.filerKind) ? c.filerKind : "Business");
 export const atc1701q = (c, el) => IND_ATC.find(([, kind, rate]) => kind === kindOf(c) && rate === (el.rate === "8%" ? "8%" : "Graduated"))[0];
 
 // The eBIRForms list sets the ATC and the rate together. The old 30% choices are left out.
@@ -48,7 +48,7 @@ function start({ data, b, year, q }, form, nameMax, sheetsPlace, today) {
   return { ...x, errors, warnings, err, sheets: n > 99 ? "" : String(n),
     negative: (place, list) => list.forEach(([k, name]) => { if (num(b.calc.v[k]) < 0) err(`${name} can't be negative.`, place); }) };
 }
-function typed(calc, list, warnings) {
+export function typed(calc, list, warnings) {
   const t = list.filter(([k]) => calc.overridden(k) && calc.auto[k] !== undefined && calc.v[k] !== calc.auto[k]);
   if (t.length) warnings.push(`Typed over: ${t.map(([k, name]) => `${name} (Haki has ${peso(calc.auto[k])})`).join(", ")}.`);
 }

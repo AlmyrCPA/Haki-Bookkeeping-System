@@ -46,7 +46,7 @@ export function incomeFigures(data, postings, start, end) {
   const costOfSales = round2(stmt.cogs + stmt.cos);
 
   const lines = Object.fromEntries(ITR_LINES.map((l) => [l, 0]));
-  const unmapped = [], nonDeductible = [];
+  const unmapped = [], nonDeductible = [], others = []; // others: the accounts behind 17d Others
   let totalExpenses = 0;
   coa.filter((a) => a.type === "Expense").forEach((a) => {
     const amt = round2(debit(a.code));
@@ -54,7 +54,8 @@ export function incomeFigures(data, postings, start, end) {
     totalExpenses += amt;
     const line = a.itrLine || "";
     if (line === ITR_NON_DEDUCTIBLE) { nonDeductible.push({ code: a.code, name: a.name, amount: amt }); return; }
-    if (!ITR_LINES.includes(line)) { unmapped.push({ code: a.code, name: a.name, amount: amt }); lines["17d Others"] += amt; return; }
+    if (!ITR_LINES.includes(line)) { unmapped.push({ code: a.code, name: a.name, amount: amt }); others.push({ name: a.name, amount: amt }); lines["17d Others"] += amt; return; }
+    if (line === "17d Others") others.push({ name: a.name, amount: amt });
     lines[line] += amt;
   });
   Object.keys(lines).forEach((k) => { lines[k] = round2(lines[k]); });
@@ -64,7 +65,7 @@ export function incomeFigures(data, postings, start, end) {
   return {
     sales: r(sales), returns: r(returns), netSales: r(sales - returns), costOfSales, grossIncome: r(sales - returns - costOfSales),
     otherIncome: r(otherIncome), otherIncomeAccounts, finalTaxIncome: r(finalTaxIncome),
-    lines, deductions, unmapped, nonDeductible, nonDeductibleTotal, totalExpenses: r(totalExpenses),
+    lines, others, deductions, unmapped, nonDeductible, nonDeductibleTotal, totalExpenses: r(totalExpenses),
     netIncomeBooks: r(sales - returns - costOfSales + otherIncome + finalTaxIncome - totalExpenses),
     isNetSales: stmt.netSales, isNetIncome: stmt.netIncome,
   };
@@ -90,6 +91,15 @@ export function mcitApplies(company, year) {
   const y0 = parseInt(company.yearBusinessStarted, 10);
   if (!y0) return { applies: true, known: false };
   return { applies: year >= y0 + 4, known: true, firstYear: y0 + 4 };
+}
+
+// MCIT rate for the taxable year: 1% from July 2020 to June 2023 (CREATE), 2% before and after. A year that
+// crosses either date uses the average by month, so 2020 and 2023 are 1.5% for calendar-year clients.
+export function mcitRate(year, fyEndMonth = 12) {
+  const last = year * 12 + (Number(fyEndMonth) || 12) - 1;
+  let low = 0;
+  for (let m = last - 11; m <= last; m++) if (m >= 2020 * 12 + 6 && m <= 2023 * 12 + 5) low++;
+  return (24 - low) / 1200;
 }
 
 export const corpRate = (company) => (company.incomeTaxRegime === "Regular 20%" ? 0.20 : 0.25);
